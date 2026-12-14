@@ -92,6 +92,12 @@ jobs:
           if [ "$RUNNER_OS" == "macOS" ]; then
             cp -R "build/plugin/MirrorMirror_artefacts/Release/AU/Mirror Mirror.component" stage/
             cp -R "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.app" stage/
+            # Ad-hoc sign each whole bundle (the linker only signs the inner binary).
+            # Real Developer ID signing comes before the wide Mac release.
+            for b in stage/*.vst3 stage/*.component stage/*.app; do
+              codesign --force --deep --sign - "$b"
+              codesign --verify --strict --verbose=1 "$b"
+            done
             # GitHub artifacts drop Unix permissions, which breaks Mac bundles.
             # An inner zip made with ditto keeps the executable bit and code signatures.
             ditto -c -k stage "dist/Mirror Mirror (macOS).zip"
