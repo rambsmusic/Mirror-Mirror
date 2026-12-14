@@ -1,0 +1,119 @@
+name: Build
+
+# Every push builds (PR checks use the run for the PR's head commit).
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dsp-tests:
+    name: DSP unit tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMM_BUILD_PLUGIN=OFF
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  plugin:
+    name: Plugin (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS universal
+            os: macos-latest
+            pluginval_zip: pluginval_macOS.zip
+            pluginval_bin: ./pluginval.app/Contents/MacOS/pluginval
+            artifact: MirrorMirror-macOS
+          - name: Windows x64
+            os: windows-latest
+            pluginval_zip: pluginval_Windows.zip
+            pluginval_bin: ./pluginval.exe
+            artifact: MirrorMirror-Windows
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: bash
+        run: |
+          targets="MirrorMirror_VST3 MirrorMirror_Standalone mm_dsp_tests"
+          if [ "$RUNNER_OS" == "macOS" ]; then targets="$targets MirrorMirror_AU"; fi
+          cmake --build build --config Release --parallel --target $targets
+
+      - name: DSP unit tests
+        shell: bash
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Check macOS binary is universal
+        if: runner.os == 'macOS'
+        run: lipo -info "build/plugin/MirrorMirror_artefacts/Release/VST3/Mirror Mirror.vst3/Contents/MacOS/Mirror Mirror"
+
+      - name: Download pluginval
+        shell: bash
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/${{ matrix.pluginval_zip }}"
+          if [ "$RUNNER_OS" == "Windows" ]; then 7z x -y pluginval.zip > /dev/null; else unzip -q pluginval.zip; fi
+
+      - name: pluginval (VST3)
+        shell: bash
+        run: |
+          ${{ matrix.pluginval_bin }} --strictness-level 10 --validate-in-process --output-dir pluginval-logs \
+            --validate "build/plugin/MirrorMirror_artefacts/Release/VST3/Mirror Mirror.vst3"
+
+      - name: pluginval (AU)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/plugin/MirrorMirror_artefacts/Release/AU/Mirror Mirror.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx MrMr Rbsm
+          ${{ matrix.pluginval_bin }} --strictness-level 10 --validate-in-process --output-dir pluginval-logs \
+            --validate ~/Library/Audio/Plug-Ins/Components/"Mirror Mirror.component"
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p stage dist
+          cp -R "build/plugin/MirrorMirror_artefacts/Release/VST3/Mirror Mirror.vst3" stage/
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            cp -R "build/plugin/MirrorMirror_artefacts/Release/AU/Mirror Mirror.component" stage/
+            cp -R "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.app" stage/
+            # Ad-hoc sign each whole bundle (the linker only signs the inner binary).
+            # Real Developer ID signing comes before the wide Mac release.
+            for b in stage/*.vst3 stage/*.component stage/*.app; do
+              codesign --force --deep --sign - "$b"
+              codesign --verify --strict --verbose=1 "$b"
+            done
+            # GitHub artifacts drop Unix permissions, which breaks Mac bundles.
+            # An inner zip made with ditto keeps the executable bit and code signatures.
+            ditto -c -k stage "dist/Mirror Mirror (macOS).zip"
+          else
+            cp "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.exe" stage/
+            cp -R stage/. dist/
+          fi
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: pluginval-logs-${{ matrix.artifact }}
+          path: pluginval-logs
+          if-no-files-found: ignore
