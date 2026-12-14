@@ -8,7 +8,12 @@ FetchContent_MakeAvailable(Catch2)
 
 add_executable(mm_dsp_tests
     LoudnessMeterTests.cpp
-    TruePeakMeterTests.cpp)
+    TruePeakMeterTests.cpp
+    AudioRingTests.cpp
+    SourceFaderTests.cpp
+    LoudnessMatchTests.cpp
+    DelayEstimatorTests.cpp
+    ResamplerTests.cpp)
 
 target_link_libraries(mm_dsp_tests PRIVATE mm_dsp Catch2::Catch2WithMain)
 
