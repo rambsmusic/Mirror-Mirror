@@ -16,7 +16,7 @@ Install:
 
 - **Windows:** copy `Mirror Mirror.vst3` to `C:\Program Files\Common Files\VST3\`.
   The build is not signed yet; if Windows warns, choose "More info", then "Run anyway".
-- **macOS:** copy `Mirror Mirror.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and
+- **macOS:** double-click `Mirror Mirror (macOS).zip` inside the download, then copy `Mirror Mirror.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and
   `Mirror Mirror.component` to `~/Library/Audio/Plug-Ins/Components/`.
   The build is not signed yet, so remove the quarantine flag once in Terminal:
   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Mirror Mirror.vst3" ~/Library/Audio/Plug-Ins/Components/"Mirror Mirror.component"`

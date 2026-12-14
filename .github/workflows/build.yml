@@ -87,13 +87,17 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          mkdir -p dist
-          cp -R "build/plugin/MirrorMirror_artefacts/Release/VST3/Mirror Mirror.vst3" dist/
+          mkdir -p stage dist
+          cp -R "build/plugin/MirrorMirror_artefacts/Release/VST3/Mirror Mirror.vst3" stage/
           if [ "$RUNNER_OS" == "macOS" ]; then
-            cp -R "build/plugin/MirrorMirror_artefacts/Release/AU/Mirror Mirror.component" dist/
-            cp -R "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.app" dist/
+            cp -R "build/plugin/MirrorMirror_artefacts/Release/AU/Mirror Mirror.component" stage/
+            cp -R "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.app" stage/
+            # GitHub artifacts drop Unix permissions, which breaks Mac bundles.
+            # An inner zip made with ditto keeps the executable bit and code signatures.
+            ditto -c -k stage "dist/Mirror Mirror (macOS).zip"
           else
-            cp "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.exe" dist/
+            cp "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.exe" stage/
+            cp -R stage/. dist/
           fi
 
       - uses: actions/upload-artifact@v5
