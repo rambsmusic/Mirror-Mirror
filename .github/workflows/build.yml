@@ -14,7 +14,7 @@ jobs:
     name: DSP unit tests (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMM_BUILD_PLUGIN=OFF
       - name: Build
@@ -41,7 +41,7 @@ jobs:
             artifact: MirrorMirror-Windows
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         shell: bash
@@ -66,7 +66,7 @@ jobs:
         shell: bash
         run: |
           curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/${{ matrix.pluginval_zip }}"
-          unzip -q pluginval.zip
+          if [ "$RUNNER_OS" == "Windows" ]; then 7z x -y pluginval.zip > /dev/null; else unzip -q pluginval.zip; fi
 
       - name: pluginval (VST3)
         shell: bash
@@ -96,12 +96,12 @@ jobs:
             cp "build/plugin/MirrorMirror_artefacts/Release/Standalone/Mirror Mirror.exe" dist/
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.artifact }}
           path: dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: pluginval-logs-${{ matrix.artifact }}
