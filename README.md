@@ -15,7 +15,7 @@ English what is different, live while the track plays. By RBS Mastering.
 - **Loudness match** (on by default): whichever is louder is turned down to the other's level,
   so you compare sound, not volume. During an offline export the audio always passes untouched.
 - **Pre-master:** put a second Mirror Mirror *first* on the master bus and set it to
-  "pre-master source". The copy at the end of the chain then plays the pre-master, lined up
+  START OF CHAIN (button at the bottom). The copy at the end of the chain then plays the pre-master, lined up
   automatically with the master (the chain's latency is measured, up to about 170 ms at 48 kHz).
 
 ## Download a test build
@@ -33,7 +33,7 @@ Install:
   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Mirror Mirror.vst3" ~/Library/Audio/Plug-Ins/Components/"Mirror Mirror.component"`
 
 Then rescan plugins in your DAW. Insert Mirror Mirror as the last plugin on the master bus
-(and, for pre-master comparison, a second copy as the first plugin, set to "pre-master source").
+(and, for pre-master comparison, a second copy as the first plugin, set to START OF CHAIN).
 
 ## Build from source
 

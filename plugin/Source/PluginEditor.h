@@ -91,7 +91,10 @@ private:
     juce::TextButton addButton { "+ ADD" };
     juce::TextButton matchButton { "LOUDNESS MATCH" };
     juce::TextButton resetButton { "RESET" };
-    juce::ComboBox roleBox;
+    juce::TextButton endOfChainButton { "END OF CHAIN" };
+    juce::TextButton startOfChainButton { "START OF CHAIN" };
+    juce::Rectangle<int> roleLabelArea;
+    void setRole (MirrorMirrorProcessor::Role);
     std::unique_ptr<juce::FileChooser> chooser;
 
     MirrorMirrorProcessor::Readings shown {};   // numbers on screen (refreshed ~10x per second)

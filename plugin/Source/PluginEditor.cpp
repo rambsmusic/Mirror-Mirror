@@ -334,18 +334,18 @@ MirrorMirrorEditor::MirrorMirrorEditor (MirrorMirrorProcessor& p)
     resetButton.onClick = [this] { processor.requestReset(); };
     addAndMakeVisible (resetButton);
 
-    roleBox.addItem ("This copy: main (end of chain)", 1);
-    roleBox.addItem ("This copy: pre-master source (start of chain)", 2);
-    roleBox.setSelectedId (isSourceCopy() ? 2 : 1, juce::dontSendNotification);
-    roleBox.onChange = [this]
+    // Where this copy sits in the master chain. Almost always "end of chain";
+    // a second copy at the start of the chain sends the pre-master to it.
+    endOfChainButton.setTooltip ("Normal use: this copy is the LAST plugin on your master bus. You hear and compare here.");
+    startOfChainButton.setTooltip ("Only for a second copy placed FIRST on your master bus: it sends the pre-master "
+                                   "(the sound before your mastering chain) to the copy at the end.");
+    for (auto* b : { &endOfChainButton, &startOfChainButton })
     {
-        processor.setRole (roleBox.getSelectedId() == 2 ? MirrorMirrorProcessor::Role::premasterSource
-                                                        : MirrorMirrorProcessor::Role::main);
-        updateControls();
-        resized();
-        repaint();
-    };
-    addAndMakeVisible (roleBox);
+        b->setClickingTogglesState (false);
+        addAndMakeVisible (b);
+    }
+    endOfChainButton.onClick   = [this] { setRole (MirrorMirrorProcessor::Role::main); };
+    startOfChainButton.onClick = [this] { setRole (MirrorMirrorProcessor::Role::premasterSource); };
 
     shown = latest = processor.takeReadings();
 
@@ -367,10 +367,18 @@ void MirrorMirrorEditor::choose (MirrorMirrorProcessor::Source s)
     if (s == Source::reference && processor.getNumReferences() == 0)
         showMessage ("Add a reference first: drag a WAV, AIFF or MP3 onto the plugin, or click + ADD.");
     else if (s == Source::premaster && ! processor.getStatus().premasterLinked)
-        showMessage ("Pre-master not connected: put a second Mirror Mirror first on the master bus and set it to \"pre-master source\".");
+        showMessage ("Pre-master not connected: put a second Mirror Mirror first on the master bus and set it to START OF CHAIN.");
 
     processor.setSource (s);
     updateControls();
+}
+
+void MirrorMirrorEditor::setRole (MirrorMirrorProcessor::Role r)
+{
+    processor.setRole (r);
+    updateControls();
+    resized();
+    repaint();
 }
 
 void MirrorMirrorEditor::showMessage (const juce::String& m)
@@ -412,10 +420,11 @@ void MirrorMirrorEditor::updateControls()
 
     premasterButton.setAvailable (status.premasterLinked);
     premasterButton.setSubtitle (status.premasterLinked ? formatLufs (status.premasterLufs) + " LUFS" + (status.premasterAligned ? "" : "  |  lining up...")
-                                                        : "Not connected");
+                                                        : "Not connected: see START OF CHAIN");
 
     matchButton.setToggleState (processor.isMatchEnabled(), juce::dontSendNotification);
-    roleBox.setSelectedId (sourceCopy ? 2 : 1, juce::dontSendNotification);
+    endOfChainButton.setToggleState (! sourceCopy, juce::dontSendNotification);
+    startOfChainButton.setToggleState (sourceCopy, juce::dontSendNotification);
 }
 
 void MirrorMirrorEditor::timerCallback()
@@ -569,7 +578,11 @@ void MirrorMirrorEditor::resized()
         matchButton.setBounds (footer.removeFromLeft (170).withSizeKeepingCentre (170, 30));
         footer.removeFromLeft (10);
     }
-    roleBox.setBounds (footer.removeFromRight (330).withSizeKeepingCentre (330, 28));
+    startOfChainButton.setBounds (footer.removeFromRight (150).withSizeKeepingCentre (150, 30));
+    footer.removeFromRight (6);
+    endOfChainButton.setBounds (footer.removeFromRight (140).withSizeKeepingCentre (140, 30));
+    footer.removeFromRight (8);
+    roleLabelArea = footer.removeFromRight (juce::jmin (footer.getWidth(), 150));
 }
 
 void MirrorMirrorEditor::paint (juce::Graphics& g)
@@ -581,6 +594,7 @@ void MirrorMirrorEditor::paint (juce::Graphics& g)
     drawHeader (g, headerArea);
     drawLoudnessPanel (g, loudnessArea);
     drawTruePeakPanel (g, truePeakArea);
+    drawLabel (g, "This copy is at:", roleLabelArea, juce::Justification::centredRight);
 
     if (isSourceCopy())
     {
@@ -680,7 +694,7 @@ void MirrorMirrorEditor::drawSourceCopyPanel (juce::Graphics& g, juce::Rectangle
     g.setFont (juce::FontOptions (13.5f));
     g.drawFittedText ("This copy passes audio through untouched and sends the sound before your mastering chain "
                       "to the Mirror Mirror at the end of the chain.\n\n"
-                      "Put this copy first on your master bus, and the main copy last. "
+                      "Put this copy first on your master bus, and the main copy last (set to END OF CHAIN). "
                       "Then press PRE-MASTER (or key 3) in the main copy to hear the difference, level-matched.",
                       inner.removeFromTop (150), juce::Justification::topLeft, 10, 1.0f);
 }
