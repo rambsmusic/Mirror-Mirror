@@ -124,7 +124,7 @@ ReferenceList::ReferenceList (MirrorMirrorProcessor& p) : processor (p)
 juce::Rectangle<int> ReferenceList::rowBounds (int slot) const
 {
     const int rowHeight = getHeight() / MirrorMirrorProcessor::maxReferences;
-    return { 0, slot * rowHeight, getWidth(), rowHeight - 6 };
+    return { 0, slot * rowHeight, getWidth(), rowHeight - 4 };
 }
 
 juce::Rectangle<int> ReferenceList::removeBounds (int slot) const
@@ -134,10 +134,10 @@ juce::Rectangle<int> ReferenceList::removeBounds (int slot) const
 
 juce::Rectangle<int> ReferenceList::waveBounds (int slot) const
 {
-    auto row = rowBounds (slot).reduced (10, 6);
+    auto row = rowBounds (slot).reduced (10, 4);
     row.removeFromLeft (22);
     row.removeFromRight (26);
-    return row.removeFromBottom (18);
+    return row.removeFromBottom (10);
 }
 
 void ReferenceList::setDropHighlight (bool on)
@@ -177,7 +177,7 @@ void ReferenceList::paintRow (juce::Graphics& g, int slot)
         g.drawRoundedRectangle (row.toFloat().reduced (0.5f), 7.0f, 1.0f);
     }
 
-    auto inner = row.reduced (10, 6);
+    auto inner = row.reduced (10, 4);
     auto numberArea = inner.removeFromLeft (22);
     g.setColour (selected ? mmcolours::accentSoft : mmcolours::muted);
     g.setFont (juce::FontOptions (13.0f).withStyle ("Bold"));
@@ -196,7 +196,7 @@ void ReferenceList::paintRow (juce::Graphics& g, int slot)
     g.setFont (juce::FontOptions (15.0f));
     g.drawText (juce::String::fromUTF8 ("\xc3\x97"), removeArea.withTrimmedTop (-2), juce::Justification::centred); // multiplication sign
 
-    auto top = inner.removeFromTop (inner.getHeight() - 20);
+    auto top = inner.removeFromTop (inner.getHeight() - 11);
 
     // Name on the left, loudness and length on the right.
     juce::String right;
@@ -218,6 +218,18 @@ void ReferenceList::paintRow (juce::Graphics& g, int slot)
 
     // Waveform strip with play position (click or drag to move it).
     auto wave = waveBounds (slot).toFloat();
+    const auto loop = processor.getLoop (slot);
+    if (loop.active)
+    {
+        const auto region = wave.withX (wave.getX() + wave.getWidth() * (float) loop.start)
+                                .withWidth (wave.getWidth() * (float) (loop.end - loop.start));
+        g.setColour (mmcolours::accent.withAlpha (0.22f));
+        g.fillRect (region.expanded (0.0f, 2.0f));
+        g.setColour (mmcolours::accent);
+        g.fillRect (region.getX(), region.getY() - 2.0f, 1.5f, region.getHeight() + 4.0f);
+        g.fillRect (region.getRight() - 1.5f, region.getY() - 2.0f, 1.5f, region.getHeight() + 4.0f);
+    }
+
     if (info.overview != nullptr && ! info.overview->empty())
     {
         const auto& points = *info.overview;
@@ -245,9 +257,16 @@ void ReferenceList::paintRow (juce::Graphics& g, int slot)
     }
 }
 
+double ReferenceList::proportionAt (int slot, int x) const
+{
+    const auto wave = waveBounds (slot);
+    return juce::jlimit (0.0, 1.0, (double) (x - wave.getX()) / (double) juce::jmax (1, wave.getWidth()));
+}
+
 void ReferenceList::mouseDown (const juce::MouseEvent& e)
 {
     draggingRow = -1;
+    dragMoved = false;
 
     for (int i = 0; i < MirrorMirrorProcessor::maxReferences; ++i)
     {
@@ -267,7 +286,7 @@ void ReferenceList::mouseDown (const juce::MouseEvent& e)
             if (waveBounds (i).expanded (0, 4).contains (e.getPosition()))
             {
                 draggingRow = i;
-                mouseDrag (e);
+                dragStart = proportionAt (i, e.x);
             }
         }
 
@@ -281,8 +300,23 @@ void ReferenceList::mouseDrag (const juce::MouseEvent& e)
     if (draggingRow < 0)
         return;
 
-    const auto wave = waveBounds (draggingRow);
-    processor.seekReference (draggingRow, (double) (e.x - wave.getX()) / (double) juce::jmax (1, wave.getWidth()));
+    // Dragging along the waveform marks a loop.
+    if (std::abs (e.getDistanceFromDragStartX()) > 4)
+    {
+        dragMoved = true;
+        processor.setLoop (draggingRow, dragStart, proportionAt (draggingRow, e.x));
+        repaint();
+    }
+}
+
+void ReferenceList::mouseUp (const juce::MouseEvent& e)
+{
+    // A plain click on the waveform jumps there.
+    if (draggingRow >= 0 && ! dragMoved)
+        processor.seekReference (draggingRow, proportionAt (draggingRow, e.x));
+
+    draggingRow = -1;
+    repaint();
 }
 
 void ReferenceList::mouseMove (const juce::MouseEvent& e)
@@ -347,10 +381,31 @@ MirrorMirrorEditor::MirrorMirrorEditor (MirrorMirrorProcessor& p)
     endOfChainButton.onClick   = [this] { setRole (MirrorMirrorProcessor::Role::main); };
     startOfChainButton.onClick = [this] { setRole (MirrorMirrorProcessor::Role::premasterSource); };
 
+    // What the meters, tonal columns and hints compare your track with.
+    compareRefButton.setTooltip ("Compare your track with the selected reference (its loop, or the whole song)");
+    comparePreButton.setTooltip ("Before/after: compare the master with the pre-master, to see what the mastering chain did");
+    compareRefButton.onClick = [this] { processor.setCompareWith (MirrorMirrorProcessor::CompareWith::reference); updateControls(); };
+    comparePreButton.onClick = [this] { processor.setCompareWith (MirrorMirrorProcessor::CompareWith::premaster); updateControls(); };
+    addAndMakeVisible (compareRefButton);
+    addAndMakeVisible (comparePreButton);
+
+    // Loop presets for the selected reference (drag on its waveform for a free loop).
+    loopAllButton.setTooltip ("No loop: the whole song");
+    loop10Button.setTooltip ("Loop 10 seconds from the play position");
+    loop30Button.setTooltip ("Loop 30 seconds from the play position");
+    loop8BarsButton.setTooltip ("Loop 8 bars at the DAW tempo, from the play position");
+    loop16BarsButton.setTooltip ("Loop 16 bars at the DAW tempo, from the play position");
+    int kind = 0;
+    for (auto* b : { &loopAllButton, &loop10Button, &loop30Button, &loop8BarsButton, &loop16BarsButton })
+    {
+        b->onClick = [this, k = kind++] { applyLoop (k); };
+        addAndMakeVisible (b);
+    }
+
     shown = latest = processor.takeReadings();
 
     setWantsKeyboardFocus (true);
-    setSize (880, 580);
+    setSize (900, 800);
     updateControls();
     startTimerHz (frameRateHz);
 }
@@ -381,6 +436,28 @@ void MirrorMirrorEditor::setRole (MirrorMirrorProcessor::Role r)
     repaint();
 }
 
+void MirrorMirrorEditor::applyLoop (int kind)
+{
+    const int slot = processor.getSelectedReference();
+    if (processor.getReferenceInfo (slot).state != MirrorMirrorProcessor::ReferenceInfo::State::ready)
+    {
+        showMessage ("Load a reference first, then choose a loop.");
+        return;
+    }
+
+    switch (kind)
+    {
+        case 0: processor.clearLoop (slot); break;
+        case 1: processor.setLoopSeconds (slot, 10.0); break;
+        case 2: processor.setLoopSeconds (slot, 30.0); break;
+        default:
+            if (! processor.setLoopBars (slot, kind == 3 ? 8 : 16))
+                showMessage ("The DAW has not sent a tempo yet. Press play once, then try again.");
+            break;
+    }
+    referenceList.repaint();
+}
+
 void MirrorMirrorEditor::showMessage (const juce::String& m)
 {
     message = m;
@@ -395,8 +472,19 @@ void MirrorMirrorEditor::updateControls()
     const bool sourceCopy = isSourceCopy();
     for (juce::Component* c : { (juce::Component*) &trackButton, (juce::Component*) &referenceButton,
                                 (juce::Component*) &premasterButton, (juce::Component*) &referenceList,
-                                (juce::Component*) &addButton, (juce::Component*) &matchButton })
+                                (juce::Component*) &addButton, (juce::Component*) &matchButton,
+                                (juce::Component*) &compareRefButton, (juce::Component*) &comparePreButton,
+                                (juce::Component*) &loopAllButton, (juce::Component*) &loop10Button,
+                                (juce::Component*) &loop30Button, (juce::Component*) &loop8BarsButton,
+                                (juce::Component*) &loop16BarsButton })
         c->setVisible (! sourceCopy);
+
+    const bool vsPre = processor.getCompareWith() == MirrorMirrorProcessor::CompareWith::premaster;
+    compareRefButton.setToggleState (! vsPre, juce::dontSendNotification);
+    comparePreButton.setToggleState (vsPre, juce::dontSendNotification);
+    const bool haveTempo = processor.getHostBpm() > 0.0;
+    loop8BarsButton.setAlpha (haveTempo ? 1.0f : 0.5f);
+    loop16BarsButton.setAlpha (haveTempo ? 1.0f : 0.5f);
 
     const auto source = processor.getSource();
     trackButton.setToggleState (source == Source::track, juce::dontSendNotification);
@@ -532,15 +620,15 @@ void MirrorMirrorEditor::browseForReferences()
 void MirrorMirrorEditor::resized()
 {
     auto area = getLocalBounds().reduced (20);
-    headerArea = area.removeFromTop (36);
-    area.removeFromTop (12);
+    headerArea = area.removeFromTop (32);
+    area.removeFromTop (10);
 
-    footerArea = area.removeFromBottom (34);
-    area.removeFromBottom (12);
+    footerArea = area.removeFromBottom (32);
+    area.removeFromBottom (10);
 
     if (! isSourceCopy())
     {
-        sourceRow = area.removeFromTop (76);
+        sourceRow = area.removeFromTop (70);
         const int gap = 12;
         const int w = (sourceRow.getWidth() - 2 * gap) / 3;
         auto row = sourceRow;
@@ -550,24 +638,50 @@ void MirrorMirrorEditor::resized()
         row.removeFromLeft (gap);
         premasterButton.setBounds (row);
 
-        statusArea = area.removeFromTop (30);
+        statusArea = area.removeFromTop (28);
         area.removeFromTop (4);
+
+        hintsArea = area.removeFromBottom (66);
+        area.removeFromBottom (10);
     }
 
-    auto left = area.removeFromLeft (420);
-    area.removeFromLeft (14);
-    rightArea = area;
+    const int leftWidth = 400, gap = 14;
+    auto rowA = isSourceCopy() ? area : area.removeFromTop (270);
+    loudnessArea = rowA.removeFromLeft (leftWidth).withHeight (juce::jmin (rowA.getHeight(), 270));
+    rowA.removeFromLeft (gap);
+    rightArea = rowA;
 
-    loudnessArea = left.removeFromTop (juce::jmin (196, left.getHeight() - 112));
-    left.removeFromTop (12);
-    truePeakArea = left;
+    if (! isSourceCopy())
+    {
+        area.removeFromTop (10);
+        compareArea = area.removeFromLeft (leftWidth);
+        area.removeFromLeft (gap);
+        tonalArea = area;
 
-    // Reference panel: title row with + ADD, then the five slots.
+        // Compare-with toggle sits in the compare panel's title row.
+        auto title = compareArea.reduced (16, 12).removeFromTop (24);
+        comparePreButton.setBounds (title.removeFromRight (104).withSizeKeepingCentre (104, 24));
+        title.removeFromRight (6);
+        compareRefButton.setBounds (title.removeFromRight (104).withSizeKeepingCentre (104, 24));
+    }
+
+    // Reference panel: title row with + ADD, the five slots, then the loop presets.
     auto refs = rightArea.reduced (14, 12);
     auto title = refs.removeFromTop (26);
     addButton.setBounds (title.removeFromRight (78).withSizeKeepingCentre (78, 24));
-    refs.removeFromTop (8);
+    refs.removeFromTop (6);
+    auto loopBar = refs.removeFromBottom (26);
+    refs.removeFromBottom (6);
     referenceList.setBounds (refs);
+
+    loopLabelArea = loopBar.removeFromLeft (44);
+    const int loopGap = 6;
+    const int loopWidth = (loopBar.getWidth() - 4 * loopGap) / 5;
+    for (auto* b : { &loopAllButton, &loop10Button, &loop30Button, &loop8BarsButton, &loop16BarsButton })
+    {
+        b->setBounds (loopBar.removeFromLeft (loopWidth).withSizeKeepingCentre (loopWidth, 24));
+        loopBar.removeFromLeft (loopGap);
+    }
 
     // Footer: match toggle, role, reset.
     auto footer = footerArea;
@@ -593,7 +707,6 @@ void MirrorMirrorEditor::paint (juce::Graphics& g)
 
     drawHeader (g, headerArea);
     drawLoudnessPanel (g, loudnessArea);
-    drawTruePeakPanel (g, truePeakArea);
     drawLabel (g, "This copy is at:", roleLabelArea, juce::Justification::centredRight);
 
     if (isSourceCopy())
@@ -609,8 +722,13 @@ void MirrorMirrorEditor::paint (juce::Graphics& g)
     drawLabel (g, "References", title);
     g.setColour (mmcolours::muted.withAlpha (0.8f));
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText ("drop files here, click the wave to jump", title.withTrimmedLeft (90).withTrimmedRight (86),
+    g.drawText ("click wave = jump, drag = loop", title.withTrimmedLeft (90).withTrimmedRight (86),
                 juce::Justification::centredLeft);
+    drawLabel (g, "Loop", loopLabelArea);
+
+    drawComparePanel (g, compareArea);
+    drawTonalPanel (g, tonalArea);
+    drawHints (g, hintsArea);
 }
 
 void MirrorMirrorEditor::drawHeader (juce::Graphics& g, juce::Rectangle<int> area)
@@ -722,16 +840,19 @@ void MirrorMirrorEditor::drawLoudnessPanel (juce::Graphics& g, juce::Rectangle<i
     drawLabel (g, isSourceCopy() ? "Pre-master (this copy's input)" : "Your track", inner.removeFromTop (16));
     inner.removeFromTop (6);
 
-    // Three readouts.
-    auto tiles = inner.removeFromTop (80);
-    const int tileWidth = tiles.getWidth() / 3;
+    // Four readouts: loudness three ways, and the true-peak hold.
+    auto tiles = inner.removeFromTop (78);
+    const int tileWidth = tiles.getWidth() / 4;
+    const bool over = shown.truePeakMaxDb > truePeakWarnDb;
     drawTile (g, tiles.removeFromLeft (tileWidth), "Momentary", formatLufs (shown.momentaryLufs), "LUFS", mmcolours::text);
     drawTile (g, tiles.removeFromLeft (tileWidth), "Short-term", formatLufs (shown.shortTermLufs), "LUFS", mmcolours::text);
-    drawTile (g, tiles, "Integrated", formatLufs (shown.integratedLufs), "LUFS", mmcolours::accentSoft);
+    drawTile (g, tiles.removeFromLeft (tileWidth), "Integrated", formatLufs (shown.integratedLufs), "LUFS", mmcolours::accentSoft);
+    drawTile (g, tiles, "True peak", formatPeak (shown.truePeakMaxDb), "dBTP max", over ? mmcolours::warn : mmcolours::text);
 
-    inner.removeFromTop (12);
-
-    // Horizontal loudness bar: short-term fill, momentary line, integrated marker.
+    // Loudness bar: short-term fill, momentary line, integrated marker, reference marker.
+    inner.removeFromTop (20);
+    drawLabel (g, "Loudness", inner.removeFromTop (14));
+    inner.removeFromTop (10);
     auto bar = inner.removeFromTop (12).toFloat();
     g.setColour (mmcolours::track);
     g.fillRoundedRectangle (bar, 4.0f);
@@ -760,13 +881,12 @@ void MirrorMirrorEditor::drawLoudnessPanel (juce::Graphics& g, juce::Rectangle<i
         g.fillPath (tri);
     }
 
-    // Reference loudness marker, so you see where the reference sits.
     if (! isSourceCopy())
     {
-        const auto ref = processor.getReferenceInfo (processor.getSelectedReference());
-        if (ref.state == MirrorMirrorProcessor::ReferenceInfo::State::ready && ! isSilent (ref.integratedLufs))
+        const auto& theirs = processor.getComparison().theirs;
+        if (theirs.valid && ! isSilent (theirs.integratedLufs))
         {
-            const float x = bar.getX() + bar.getWidth() * proportion ((float) ref.integratedLufs, lufsBarMin, lufsBarMax);
+            const float x = bar.getX() + bar.getWidth() * proportion ((float) theirs.integratedLufs, lufsBarMin, lufsBarMax);
             juce::Path tri;
             tri.addTriangle (x - 5.0f, bar.getY() - 9.0f, x + 5.0f, bar.getY() - 9.0f, x, bar.getY() - 2.0f);
             g.setColour (mmcolours::good.withAlpha (0.9f));
@@ -774,7 +894,6 @@ void MirrorMirrorEditor::drawLoudnessPanel (juce::Graphics& g, juce::Rectangle<i
         }
     }
 
-    // Scale.
     auto scale = inner.removeFromTop (28).toFloat().withTrimmedTop (10.0f);
     g.setFont (juce::FontOptions (11.0f));
     for (float mark : { -36.0f, -30.0f, -23.0f, -18.0f, -14.0f, -9.0f, -6.0f, 0.0f })
@@ -785,48 +904,196 @@ void MirrorMirrorEditor::drawLoudnessPanel (juce::Graphics& g, juce::Rectangle<i
                     juce::Justification::centred);
     }
 
-    g.setColour (mmcolours::muted.withAlpha (0.8f));
-    g.setFont (juce::FontOptions (11.0f));
-    g.drawText (isSourceCopy() ? "bar = short-term   |   line = momentary   |   purple = integrated"
-                               : "bar = short-term  |  line = momentary  |  purple = integrated  |  green = reference",
-                inner, juce::Justification::centredLeft);
-}
-
-void MirrorMirrorEditor::drawTruePeakPanel (juce::Graphics& g, juce::Rectangle<int> area)
-{
-    drawPanel (g, area);
-    auto inner = area.reduced (18, 12);
-
-    const bool over = shown.truePeakMaxDb > truePeakWarnDb;
-    drawTile (g, inner.removeFromLeft (150), "True peak (max)", formatPeak (shown.truePeakMaxDb), "dBTP",
-              over ? mmcolours::warn : mmcolours::text);
-
-    inner.removeFromLeft (10);
-    auto barArea = inner.withSizeKeepingCentre (inner.getWidth(), 40);
-    auto bar = barArea.removeFromTop (14).toFloat();
-
+    // True-peak bar.
+    inner.removeFromTop (4);
+    auto peakBar = inner.removeFromTop (8).toFloat();
     g.setColour (mmcolours::track);
-    g.fillRoundedRectangle (bar, 4.0f);
-
-    // Zone above the warning ceiling.
-    const float warnX = bar.getX() + bar.getWidth() * proportion (truePeakWarnDb, peakBarMin, peakBarMax);
+    g.fillRoundedRectangle (peakBar, 3.0f);
+    const float warnX = peakBar.getX() + peakBar.getWidth() * proportion (truePeakWarnDb, peakBarMin, peakBarMax);
     g.setColour (mmcolours::warn.withAlpha (0.12f));
-    g.fillRect (bar.withLeft (warnX));
-
+    g.fillRect (peakBar.withLeft (warnX));
     if (peakBarDb > peakBarMin)
     {
-        const float p = proportion (peakBarDb, peakBarMin, peakBarMax);
         g.setColour (peakBarDb > truePeakWarnDb ? mmcolours::warn : mmcolours::good.withAlpha (0.85f));
-        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * p), 4.0f);
+        g.fillRoundedRectangle (peakBar.withWidth (peakBar.getWidth() * proportion (peakBarDb, peakBarMin, peakBarMax)), 3.0f);
     }
 
+    g.setColour (mmcolours::muted.withAlpha (0.8f));
     g.setFont (juce::FontOptions (11.0f));
-    g.setColour (mmcolours::muted);
-    auto scale = barArea.toFloat().withTrimmedTop (6.0f);
-    for (float mark : { -24.0f, -18.0f, -12.0f, -6.0f, -3.0f, 0.0f, 3.0f })
+    g.drawText (isSourceCopy() ? "top: loudness (bar short-term, line momentary)   |   bottom: true peak"
+                               : "purple = yours   green = comparison   bottom bar = true peak",
+                inner.withTrimmedTop (6), juce::Justification::topLeft);
+}
+
+namespace
+{
+    /** Green when close, orange when far. */
+    juce::Colour diffColour (double diff, double threshold)
     {
-        const float x = bar.getX() + bar.getWidth() * proportion (mark, peakBarMin, peakBarMax);
-        g.drawText (juce::String ((int) mark), juce::Rectangle<float> (x - 15.0f, scale.getY(), 30.0f, 14.0f),
-                    juce::Justification::centred);
+        return std::abs (diff) <= threshold ? mmcolours::good : mmcolours::warn;
+    }
+
+    juce::String signedText (double v, int decimals = 1)
+    {
+        return (v > 0.0 ? "+" : "") + juce::String (v, decimals);
+    }
+}
+
+void MirrorMirrorEditor::drawComparePanel (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    using Topic = mm::HintEngine::Topic;
+
+    drawPanel (g, area);
+    auto inner = area.reduced (16, 12);
+    drawLabel (g, "Compare with", inner.removeFromTop (24));
+    inner.removeFromTop (8);
+
+    const auto& c = processor.getComparison();
+    const bool vsPre = processor.getCompareWith() == MirrorMirrorProcessor::CompareWith::premaster;
+
+    // Column headings.
+    auto header = inner.removeFromTop (18);
+    const int labelWidth = 130, colWidth = (header.getWidth() - labelWidth) / 3;
+    header.removeFromLeft (labelWidth);
+    drawLabel (g, "You", header.removeFromLeft (colWidth), juce::Justification::centredRight);
+    drawLabel (g, vsPre ? "Pre-master" : "Reference", header.removeFromLeft (colWidth), juce::Justification::centredRight);
+    drawLabel (g, "Difference", header, juce::Justification::centredRight);
+    inner.removeFromTop (4);
+
+    struct Row { const char* name; double yours, theirs; Topic topic; const char* unit; };
+    const Row rows[] = {
+        { "Loudness",       c.yours.integratedLufs, c.theirs.integratedLufs, Topic::loudness, "LUFS" },
+        { "Dynamics (PLR)", c.yours.plrDb,          c.theirs.plrDb,          Topic::dynamics, "dB" },
+        { "Stereo width",   c.yours.widthPercent,   c.theirs.widthPercent,   Topic::width,    "%" },
+        { "True peak",      c.yours.peakDb,         c.theirs.peakDb,         Topic::numTopics, "dBTP" },
+    };
+
+    const int rowHeight = juce::jmin (30, inner.getHeight() / 4);
+    for (const auto& r : rows)
+    {
+        auto line = inner.removeFromTop (rowHeight);
+        g.setColour (mmcolours::panelEdge.withAlpha (0.6f));
+        g.fillRect (line.removeFromBottom (1));
+
+        g.setColour (mmcolours::text.withAlpha (0.85f));
+        g.setFont (juce::FontOptions (13.0f));
+        g.drawText (r.name, line.removeFromLeft (labelWidth), juce::Justification::centredLeft);
+
+        auto value = [&] (bool valid, double v)
+        {
+            return valid && v > -200.0 ? juce::String (v, 1) : juce::String ("--");
+        };
+
+        g.setFont (juce::FontOptions (15.0f).withStyle ("Bold"));
+        g.setColour (mmcolours::accentSoft);
+        g.drawText (value (c.yours.valid, r.yours), line.removeFromLeft (colWidth), juce::Justification::centredRight);
+        g.setColour (mmcolours::text.withAlpha (0.75f));
+        g.drawText (value (c.theirs.valid, r.theirs), line.removeFromLeft (colWidth), juce::Justification::centredRight);
+
+        if (c.yours.valid && c.theirs.valid && r.yours > -200.0 && r.theirs > -200.0)
+        {
+            const double d = r.yours - r.theirs;
+            const double limit = r.topic == Topic::numTopics ? 1.0 : mm::HintEngine::threshold (r.topic);
+            g.setColour (diffColour (d, limit));
+            g.drawText (signedText (d) + " " + r.unit, line, juce::Justification::centredRight);
+        }
+    }
+
+    g.setColour (mmcolours::muted.withAlpha (0.8f));
+    g.setFont (juce::FontOptions (11.0f));
+    const juce::String note = vsPre ? "Last " + juce::String ((int) MirrorMirrorProcessor::liveWindowSeconds) + " s of both, at the same moment."
+                                    : "You: last " + juce::String ((int) MirrorMirrorProcessor::liveWindowSeconds) + " s.  Reference: its loop, or the whole song.";
+    g.drawText (note, inner, juce::Justification::bottomLeft);
+}
+
+void MirrorMirrorEditor::drawTonalPanel (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    drawPanel (g, area);
+    auto inner = area.reduced (16, 12);
+    auto title = inner.removeFromTop (24);
+    drawLabel (g, "Tonal balance", title);
+
+    g.setFont (juce::FontOptions (11.0f));
+    g.setColour (mmcolours::good.withAlpha (0.8f));
+    g.drawText (processor.getCompareWith() == MirrorMirrorProcessor::CompareWith::premaster ? "pre-master" : "reference",
+                title.removeFromRight (70), juce::Justification::centredRight);
+    g.setColour (mmcolours::accentSoft);
+    g.drawText ("you  |", title.removeFromRight (40), juce::Justification::centredRight);
+    inner.removeFromTop (6);
+
+    const auto& c = processor.getComparison();
+    auto labels = inner.removeFromBottom (16);
+    auto diffs = inner.removeFromBottom (18);
+    inner.removeFromBottom (4);
+
+    // Bars show each band's share of the energy, -36 dB (empty) to 0 dB (all of it).
+    constexpr float floorDb = -36.0f;
+    const int columnWidth = inner.getWidth() / mm::numBands;
+
+    for (int b = 0; b < mm::numBands; ++b)
+    {
+        auto column = inner.removeFromLeft (columnWidth).reduced (8, 0);
+        auto diffArea = diffs.removeFromLeft (columnWidth);
+        auto labelArea = labels.removeFromLeft (columnWidth);
+
+        g.setColour (mmcolours::track);
+        g.fillRoundedRectangle (column.toFloat(), 4.0f);
+
+        auto drawBar = [&] (juce::Rectangle<int> slot, bool valid, double db, juce::Colour colour)
+        {
+            if (! valid)
+                return;
+            const float p = proportion ((float) db, floorDb, 0.0f);
+            auto r = slot.toFloat();
+            g.setColour (colour);
+            g.fillRoundedRectangle (r.withTop (r.getBottom() - r.getHeight() * p), 3.0f);
+        };
+
+        auto halves = column.reduced (4, 4);
+        auto leftHalf = halves.removeFromLeft (halves.getWidth() / 2).withTrimmedRight (2);
+        auto rightHalf = halves.withTrimmedLeft (2);
+        drawBar (leftHalf, c.yours.valid, c.yours.tonalDb[(size_t) b], mmcolours::accentSoft.withAlpha (0.85f));
+        drawBar (rightHalf, c.theirs.valid, c.theirs.tonalDb[(size_t) b], mmcolours::good.withAlpha (0.55f));
+
+        if (c.yours.valid && c.theirs.valid)
+        {
+            const double d = c.yours.tonalDb[(size_t) b] - c.theirs.tonalDb[(size_t) b];
+            g.setColour (diffColour (d, mm::HintEngine::threshold (mm::HintEngine::lowEnd)));
+            g.setFont (juce::FontOptions (12.5f).withStyle ("Bold"));
+            g.drawText (signedText (d), diffArea, juce::Justification::centred);
+        }
+
+        drawLabel (g, mm::bandName (b), labelArea, juce::Justification::centred);
+    }
+}
+
+void MirrorMirrorEditor::drawHints (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    drawPanel (g, area);
+    auto inner = area.reduced (16, 8);
+    const auto& hints = processor.getComparison().hints;
+
+    if (hints.empty())
+    {
+        g.setColour (mmcolours::muted);
+        g.setFont (juce::FontOptions (13.0f));
+        const auto& c = processor.getComparison();
+        g.drawText (c.yours.valid && c.theirs.valid
+                        ? "No big differences right now. Hints appear when something stays clearly different for 2 seconds."
+                        : "Play your track to see hints here.",
+                    inner, juce::Justification::centredLeft);
+        return;
+    }
+
+    const int lineHeight = inner.getHeight() / 3;
+    for (const auto& h : hints)
+    {
+        auto line = inner.removeFromTop (lineHeight);
+        auto dot = line.removeFromLeft (16).toFloat().withSizeKeepingCentre (7.0f, 7.0f);
+        g.setColour (mmcolours::warn);
+        g.fillEllipse (dot);
+        g.setColour (mmcolours::text);
+        g.setFont (juce::FontOptions (13.5f));
+        g.drawText (juce::String (h.text), line, juce::Justification::centredLeft);
     }
 }

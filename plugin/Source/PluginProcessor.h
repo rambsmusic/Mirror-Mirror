@@ -11,6 +11,9 @@
 #include "ReferenceTrack.h"
 #include "mm/AudioRing.h"
 #include "mm/DelayEstimator.h"
+#include "mm/Features.h"
+#include "mm/Hints.h"
+#include "mm/SpscQueue.h"
 #include "mm/LoudnessMeter.h"
 #include "mm/SourceFader.h"
 #include "mm/TruePeakMeter.h"
@@ -77,7 +80,7 @@ public:
     Readings takeReadings();
 
     /** Asks the audio thread to restart integrated loudness and the true-peak hold. */
-    void requestReset() { resetRequested.store (true); }
+    void requestReset() { resetRequested.store (true); clearHistoryRequested.store (true); }
 
     //==============================================================================
     // Everything below: message thread only.
@@ -114,6 +117,45 @@ public:
     void setRole (Role);
     Role getRole() const { return (Role) role.load(); }
 
+    //==============================================================================
+    // Loops on references. A loop is a region of the reference that repeats.
+
+    struct Loop
+    {
+        bool active = false;
+        double start = 0.0, end = 1.0;  // proportions of the track, 0..1
+    };
+
+    Loop getLoop (int slot) const;
+    void setLoop (int slot, double startProportion, double endProportion);
+    void clearLoop (int slot);
+    /** Loop of `seconds` starting at the play position. */
+    void setLoopSeconds (int slot, double seconds);
+    /** Loop of `bars` bars (using the DAW tempo) starting at the play position. */
+    bool setLoopBars (int slot, int bars);
+    /** Tempo from the DAW, or 0 if unknown. */
+    double getHostBpm() const { return hostBpm.load(); }
+
+    //==============================================================================
+    // Comparison: your track against the reference region or the pre-master.
+
+    enum class CompareWith { reference = 0, premaster = 1 };
+    void setCompareWith (CompareWith);
+    CompareWith getCompareWith() const { return compareWith; }
+
+    struct Comparison
+    {
+        mm::FeatureStats yours, theirs;   // yours = your last few seconds
+        juce::String theirsName;          // "Reference: <name>", "Pre-master"
+        std::vector<mm::HintEngine::Hint> hints;
+    };
+
+    /** Message thread. Updated about 5 times per second. */
+    const Comparison& getComparison() const { return comparison; }
+
+    /** Seconds of your track used for the live comparison. */
+    static constexpr double liveWindowSeconds = 8.0;
+
     struct Status
     {
         bool premasterLinked = false;     // main copy: a pre-master source is sending audio
@@ -139,6 +181,7 @@ private:
         std::atomic<ReferenceTrack*> hazard { nullptr };  // the track the audio thread is reading
         std::atomic<int64_t> position { 0 };
         std::atomic<int64_t> seekTo { -1 };
+        std::atomic<int64_t> loopStart { 0 }, loopEnd { 0 };  // samples; end <= start means no loop
 
         // Message thread only (file is also read under fileLock when saving).
         juce::File file;
@@ -165,6 +208,8 @@ private:
     void freeRetiredTracks();
     void updatePremasterLink();
     void applyState (const juce::ValueTree&);
+    void updateComparison();
+    mm::FeatureStats referenceStats (int slot) const;
     juce::ValueTree createState() const;
 
     // Audio thread helpers.
@@ -228,6 +273,21 @@ private:
 
     // Reference file paths can be read from the DAW's saving thread.
     juce::CriticalSection fileLock;
+
+    // Live measurements: audio thread -> message thread.
+    mm::FeatureExtractor yoursFeatures, premasterFeatures;
+    mm::SpscQueue<mm::FeatureBlock, 512> yoursQueue, premasterQueue;
+    std::array<mm::FeatureBlock, 16> featureScratch {};
+    std::atomic<double> hostBpm { 0.0 };
+    std::atomic<int> hostBeatsPerBar { 4 };
+    std::atomic<bool> clearHistoryRequested { false };
+
+    // Message thread: recent history and the comparison shown in the UI.
+    std::vector<mm::FeatureBlock> yoursHistory, premasterHistory;
+    mm::HintEngine hints;
+    Comparison comparison;
+    CompareWith compareWith = CompareWith::reference;
+    int comparisonTick = 0;
 
     // State that arrived off the message thread, applied by the timer.
     juce::CriticalSection pendingStateLock;
