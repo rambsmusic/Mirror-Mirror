@@ -13,6 +13,9 @@ namespace
     constexpr int alignWindow = 24576;
     constexpr int alignMaxLag = 8192;
 
+    constexpr double loopFadeMs = 5.0;        // tiny fade at loop edges so the jump never clicks
+    constexpr size_t maxHistoryBlocks = 6000; // 10 minutes of 100 ms blocks
+
     float dbToGain (double db) { return (float) std::pow (10.0, db / 20.0); }
 }
 
@@ -109,6 +112,8 @@ void MirrorMirrorProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     loudness.prepare (sampleRate, channels);
     truePeak.prepare (sampleRate, channels);
     premasterLoudness.prepare (sampleRate, channels);
+    yoursFeatures.prepare (sampleRate);
+    premasterFeatures.prepare (sampleRate);
 
     momentary.store ((float) mm::LoudnessMeter::silence);
     shortTerm.store ((float) mm::LoudnessMeter::silence);
@@ -272,7 +277,21 @@ void MirrorMirrorProcessor::processMain (juce::AudioBuffer<float>& buffer, int c
     bool playing = true;
     if (auto* head = getPlayHead())
         if (auto pos = head->getPosition())
+        {
             playing = pos->getIsPlaying();
+            if (auto bpm = pos->getBpm())
+                hostBpm.store (*bpm);
+            if (auto sig = pos->getTimeSignature())
+                hostBeatsPerBar.store (juce::jmax (1, sig->numerator));
+        }
+
+    // Measure your track (before anything is switched) for the comparison.
+    {
+        const float* const* data = buffer.getArrayOfReadPointers();
+        const int made = yoursFeatures.process (data, channels, numSamples, featureScratch.data(), (int) featureScratch.size());
+        for (int i = 0; i < made; ++i)
+            yoursQueue.push (featureScratch[(size_t) i]);
+    }
 
     // Which source to hear.
     const int target = resolveTarget();
@@ -353,6 +372,10 @@ void MirrorMirrorProcessor::renderChunk (juce::AudioBuffer<float>& buffer, int c
         {
             const float* p[] = { pre[0], pre[1] };
             premasterLoudness.process (p, channels, n);
+
+            const int made = premasterFeatures.process (p, channels, n, featureScratch.data(), (int) featureScratch.size());
+            for (int i = 0; i < made; ++i)
+                premasterQueue.push (featureScratch[(size_t) i]);
         }
 
         // Feed the aligner: the undelayed pre-master and your master, both summed to mono.
@@ -397,25 +420,39 @@ void MirrorMirrorProcessor::renderChunk (juce::AudioBuffer<float>& buffer, int c
         {
             auto& r = refs[(size_t) refIndex];
             const int64_t length = track->getLength();
-            int64_t pos = r.position.load() % length;
+
+            // Play inside the loop if there is one, else the whole song (wrapping at the end).
+            int64_t loopStart = r.loopStart.load(), loopEnd = r.loopEnd.load();
+            const bool looping = loopEnd > loopStart && loopEnd <= length;
+            if (! looping) { loopStart = 0; loopEnd = length; }
+
+            int64_t pos = r.position.load();
+            if (pos < loopStart || pos >= loopEnd)
+                pos = loopStart;
 
             if (audible)
             {
-                for (int done = 0; done < n;)
-                {
-                    const int run = (int) juce::jmin ((int64_t) (n - done), length - pos);
-                    for (int ch = 0; ch < 2; ++ch)
-                        scratchSource.copyFrom (ch, done, track->audio, ch, (int) pos, run);
-                    done += run;
-                    pos = (pos + run) % length;
-                }
+                const float* src[] = { track->audio.getReadPointer (0), track->audio.getReadPointer (1) };
+                float* dst[] = { scratchSource.getWritePointer (0), scratchSource.getWritePointer (1) };
+                const auto fade = (int64_t) juce::jmax (1.0, getSampleRate() * loopFadeMs / 1000.0);
 
-                for (int ch = 0; ch < 2; ++ch)
-                    juce::FloatVectorOperations::multiply (scratchSource.getWritePointer (ch), transportCurve.data(), n);
+                for (int i = 0; i < n; ++i)
+                {
+                    // Fade out just before the loop end and in just after its start.
+                    float g = transportCurve[(size_t) i];
+                    if (looping)
+                        g *= (float) juce::jmin ((int64_t) fade, loopEnd - pos, pos - loopStart + 1) / (float) fade;
+
+                    dst[0][i] = src[0][pos] * g;
+                    dst[1][i] = src[1][pos] * g;
+
+                    if (++pos >= loopEnd)
+                        pos = loopStart;
+                }
             }
             else
             {
-                pos = (pos + n) % length;
+                pos = loopStart + (pos - loopStart + n) % (loopEnd - loopStart);
             }
 
             r.position.store (pos);
@@ -480,6 +517,7 @@ void MirrorMirrorProcessor::timerCallback()
 
     collectLoadResults();
     freeRetiredTracks();
+    updateComparison();
     updatePremasterLink();
 
     // A reference made at another sample rate is rebuilt for the new one.
@@ -676,6 +714,8 @@ void MirrorMirrorProcessor::removeReference (int slot)
     r.error.clear();
     setSlotFile (slot, {});
     publish (slot, nullptr);
+    r.loopStart.store (0);
+    r.loopEnd.store (0);
 
     if (selectedRef.load() == slot)
     {
@@ -692,8 +732,17 @@ void MirrorMirrorProcessor::seekReference (int slot, double proportion)
     if (slot < 0 || slot >= maxReferences)
         return;
 
-    if (auto* t = refs[(size_t) slot].owned.get())
-        refs[(size_t) slot].seekTo.store ((int64_t) (juce::jlimit (0.0, 0.999, proportion) * (double) t->getLength()));
+    auto& r = refs[(size_t) slot];
+    if (auto* t = r.owned.get())
+    {
+        const auto target = (int64_t) (juce::jlimit (0.0, 0.999, proportion) * (double) t->getLength());
+
+        // Jumping outside the loop means you want to hear elsewhere: the loop goes.
+        if (r.loopEnd.load() > r.loopStart.load() && (target < r.loopStart.load() || target >= r.loopEnd.load()))
+            clearLoop (slot);
+
+        r.seekTo.store (target);
+    }
 }
 
 void MirrorMirrorProcessor::selectReference (int slot)
@@ -753,6 +802,7 @@ juce::ValueTree MirrorMirrorProcessor::createState() const
     state.setProperty ("source", source.load(), nullptr);
     state.setProperty ("selected", selectedRef.load(), nullptr);
     state.setProperty ("match", matchEnabled.load(), nullptr);
+    state.setProperty ("compareWith", (int) compareWith, nullptr);
 
     const juce::ScopedLock sl (fileLock);
 
@@ -764,6 +814,8 @@ juce::ValueTree MirrorMirrorProcessor::createState() const
             juce::ValueTree ref ("Reference");
             ref.setProperty ("slot", i, nullptr);
             ref.setProperty ("path", file.getFullPathName(), nullptr);
+            ref.setProperty ("loopStart", (juce::int64) refs[(size_t) i].loopStart.load(), nullptr);
+            ref.setProperty ("loopEnd", (juce::int64) refs[(size_t) i].loopEnd.load(), nullptr);
             state.appendChild (ref, nullptr);
         }
     }
@@ -781,6 +833,7 @@ void MirrorMirrorProcessor::applyState (const juce::ValueTree& state)
     setRole ((Role) juce::jlimit (0, 1, (int) state.getProperty ("role", 0)));
     setSource ((Source) juce::jlimit (0, 2, (int) state.getProperty ("source", 0)));
     setMatchEnabled ((bool) state.getProperty ("match", true));
+    setCompareWith ((CompareWith) juce::jlimit (0, 1, (int) state.getProperty ("compareWith", 0)));
 
     for (int i = 0; i < maxReferences; ++i)
         removeReference (i);
@@ -793,7 +846,11 @@ void MirrorMirrorProcessor::applyState (const juce::ValueTree& state)
         if (slot >= 0 && slot < maxReferences)
         {
             if (ReferenceTrack::isSupportedFile (file))
+            {
                 startLoad (slot, file);
+                refs[(size_t) slot].loopStart.store ((int64_t) (juce::int64) ref.getProperty ("loopStart", 0));
+                refs[(size_t) slot].loopEnd.store ((int64_t) (juce::int64) ref.getProperty ("loopEnd", 0));
+            }
             else
             {
                 setSlotFile (slot, file);
@@ -838,6 +895,174 @@ void MirrorMirrorProcessor::setStateInformation (const void* data, int size)
         const juce::ScopedLock sl (pendingStateLock);
         pendingState = state;
     }
+}
+
+//==============================================================================
+// Loops.
+
+MirrorMirrorProcessor::Loop MirrorMirrorProcessor::getLoop (int slot) const
+{
+    Loop loop;
+    if (slot < 0 || slot >= maxReferences)
+        return loop;
+
+    const auto& r = refs[(size_t) slot];
+    const auto* t = r.owned.get();
+    const auto start = r.loopStart.load(), end = r.loopEnd.load();
+
+    if (t != nullptr && t->getLength() > 0 && end > start)
+    {
+        loop.active = true;
+        loop.start = (double) start / (double) t->getLength();
+        loop.end = (double) end / (double) t->getLength();
+    }
+    return loop;
+}
+
+void MirrorMirrorProcessor::setLoop (int slot, double startProportion, double endProportion)
+{
+    if (slot < 0 || slot >= maxReferences)
+        return;
+
+    auto& r = refs[(size_t) slot];
+    const auto* t = r.owned.get();
+    if (t == nullptr)
+        return;
+
+    const double len = (double) t->getLength();
+    auto start = (int64_t) (juce::jlimit (0.0, 1.0, juce::jmin (startProportion, endProportion)) * len);
+    auto end = (int64_t) (juce::jlimit (0.0, 1.0, juce::jmax (startProportion, endProportion)) * len);
+
+    // Anything shorter than half a second is a click, not a loop.
+    if (end - start < (int64_t) (0.5 * t->sampleRate))
+        return;
+
+    // End first when moving later, start first when moving earlier, so the audio thread
+    // never sees an empty or reversed region.
+    r.loopEnd.store (0);
+    r.loopStart.store (start);
+    r.loopEnd.store (end);
+    r.seekTo.store (start);
+}
+
+void MirrorMirrorProcessor::clearLoop (int slot)
+{
+    if (slot < 0 || slot >= maxReferences)
+        return;
+
+    refs[(size_t) slot].loopEnd.store (0);
+    refs[(size_t) slot].loopStart.store (0);
+}
+
+void MirrorMirrorProcessor::setLoopSeconds (int slot, double seconds)
+{
+    const auto info = getReferenceInfo (slot);
+    if (info.lengthSeconds <= 0.0)
+        return;
+
+    const double start = juce::jmin (info.position, juce::jmax (0.0, 1.0 - seconds / info.lengthSeconds));
+    setLoop (slot, start, start + seconds / info.lengthSeconds);
+}
+
+bool MirrorMirrorProcessor::setLoopBars (int slot, int bars)
+{
+    const double bpm = hostBpm.load();
+    if (bpm <= 0.0)
+        return false;
+
+    setLoopSeconds (slot, bars * hostBeatsPerBar.load() * 60.0 / bpm);
+    return true;
+}
+
+//==============================================================================
+// Comparison (message thread).
+
+void MirrorMirrorProcessor::setCompareWith (CompareWith c)
+{
+    if (c != compareWith)
+    {
+        compareWith = c;
+        hints.reset();
+        comparison.theirs = {};
+        comparison.hints.clear();
+    }
+}
+
+mm::FeatureStats MirrorMirrorProcessor::referenceStats (int slot) const
+{
+    if (slot < 0 || slot >= maxReferences)
+        return {};
+
+    const auto& r = refs[(size_t) slot];
+    const auto* t = r.owned.get();
+    if (t == nullptr || t->features.empty())
+        return {};
+
+    size_t first = 0, last = t->features.size();
+    const auto start = r.loopStart.load(), end = r.loopEnd.load();
+    if (end > start)
+    {
+        first = juce::jmin (last, (size_t) (start / t->featureBlockLength));
+        last = juce::jmin (last, (size_t) (end / t->featureBlockLength) + 1);
+    }
+
+    return mm::FeatureStats::compute (t->features.data() + first, last - first);
+}
+
+void MirrorMirrorProcessor::updateComparison()
+{
+    if (clearHistoryRequested.exchange (false))
+    {
+        yoursHistory.clear();
+        premasterHistory.clear();
+        hints.reset();
+        comparison = {};
+    }
+
+    auto drain = [] (auto& queue, std::vector<mm::FeatureBlock>& history)
+    {
+        mm::FeatureBlock b;
+        while (queue.pop (b))
+            history.push_back (b);
+        if (history.size() > maxHistoryBlocks)
+            history.erase (history.begin(), history.begin() + (std::ptrdiff_t) (history.size() - maxHistoryBlocks));
+    };
+    drain (yoursQueue, yoursHistory);
+    drain (premasterQueue, premasterHistory);
+
+    // Recompute about 5 times per second (the timer runs at 15 Hz).
+    if (++comparisonTick % 3 != 0)
+        return;
+
+    auto recent = [] (const std::vector<mm::FeatureBlock>& h)
+    {
+        const size_t n = juce::jmin (h.size(), (size_t) (liveWindowSeconds * 10.0));
+        return mm::FeatureStats::compute (h.data() + (h.size() - n), n);
+    };
+
+    // When the DAW stops, keep showing the last real reading instead of blanks.
+    if (auto y = recent (yoursHistory); y.valid)
+        comparison.yours = y;
+
+    if (compareWith == CompareWith::premaster)
+    {
+        if (linkedSlot.load() == nullptr)
+            comparison.theirs = {};
+        else if (auto p = recent (premasterHistory); p.valid)
+            comparison.theirs = p;
+        comparison.theirsName = "Pre-master";
+        hints.setComparisonName ("the pre-master");
+    }
+    else
+    {
+        const int sel = selectedRef.load();
+        comparison.theirs = referenceStats (sel);
+        comparison.theirsName = sel >= 0 ? "Reference " + juce::String (sel + 1) : juce::String ("Reference");
+        hints.setComparisonName ("the reference");
+    }
+
+    hints.update (mm::HintEngine::Differences::between (comparison.yours, comparison.theirs), 0.2);
+    comparison.hints = hints.getHints (3);
 }
 
 //==============================================================================

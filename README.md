@@ -3,7 +3,7 @@
 A free audio plugin that compares your track to a reference track and tells you in plain
 English what is different, live while the track plays. By RBS Mastering.
 
-**Status: phase 2 (reference + A/B).**
+**Status: phase 3 (metrics, loops, live hints).**
 
 - Live loudness (momentary, short-term, integrated LUFS) and true peak (dBTP) of your track,
   measured per ITU-R BS.1770-4 / EBU R128.
@@ -14,6 +14,14 @@ English what is different, live while the track plays. By RBS Mastering.
   and the pre-master with a 30 ms crossfade, so switching never clicks.
 - **Loudness match** (on by default): whichever is louder is turned down to the other's level,
   so you compare sound, not volume. During an offline export the audio always passes untouched.
+- **Loops on references:** drag along a reference's waveform, or pick 10 s, 30 s, 8 or 16 bars
+  (at the DAW tempo) from the play position. The loop repeats with a tiny fade at its edges.
+- **Compare with** the reference (its loop, or the whole song) or the pre-master (before/after):
+  loudness, dynamics (PLR), stereo width and true peak side by side, plus six tonal-balance
+  columns (sub, bass, low-mid, mid, high-mid, air). Green = close, orange = far.
+  Your side uses your last 8 seconds, so loop a section in the DAW to compare like with like.
+- **Live hints:** up to 3 short sentences, biggest difference first. A hint only shows once a
+  difference has stayed large for 2 seconds, so the strip does not flicker.
 - **Pre-master:** put a second Mirror Mirror *first* on the master bus and set it to
   START OF CHAIN (button at the bottom). The copy at the end of the chain then plays the pre-master, lined up
   automatically with the master (the chain's latency is measured, up to about 170 ms at 48 kHz).

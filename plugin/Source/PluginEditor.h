@@ -30,6 +30,7 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
     void mouseExit (const juce::MouseEvent&) override;
 
@@ -43,6 +44,9 @@ private:
 
     MirrorMirrorProcessor& processor;
     int hoverRow = -1, draggingRow = -1;
+    double dragStart = 0.0;     // proportion where the drag on the waveform began
+    bool dragMoved = false;     // a drag selects a loop; a click jumps
+    double proportionAt (int slot, int x) const;
     bool dropHighlight = false;
 };
 
@@ -73,7 +77,9 @@ private:
 
     void drawHeader (juce::Graphics&, juce::Rectangle<int>);
     void drawLoudnessPanel (juce::Graphics&, juce::Rectangle<int>);
-    void drawTruePeakPanel (juce::Graphics&, juce::Rectangle<int>);
+    void drawComparePanel (juce::Graphics&, juce::Rectangle<int>);
+    void drawTonalPanel (juce::Graphics&, juce::Rectangle<int>);
+    void drawHints (juce::Graphics&, juce::Rectangle<int>);
     void drawStatusLine (juce::Graphics&, juce::Rectangle<int>);
     void drawSourceCopyPanel (juce::Graphics&, juce::Rectangle<int>);
     void drawTile (juce::Graphics&, juce::Rectangle<int>, const juce::String& label,
@@ -91,6 +97,10 @@ private:
     juce::TextButton addButton { "+ ADD" };
     juce::TextButton matchButton { "LOUDNESS MATCH" };
     juce::TextButton resetButton { "RESET" };
+    juce::TextButton compareRefButton { "REFERENCE" }, comparePreButton { "PRE-MASTER" };
+    juce::TextButton loopAllButton { "ALL" }, loop10Button { "10 S" }, loop30Button { "30 S" },
+                     loop8BarsButton { "8 BARS" }, loop16BarsButton { "16 BARS" };
+    void applyLoop (int kind);
     juce::TextButton endOfChainButton { "END OF CHAIN" };
     juce::TextButton startOfChainButton { "START OF CHAIN" };
     juce::Rectangle<int> roleLabelArea;
@@ -107,7 +117,8 @@ private:
     juce::String message;                       // short notice (e.g. "all 5 slots are full")
     int messageTicks = 0;
 
-    juce::Rectangle<int> headerArea, sourceRow, statusArea, loudnessArea, truePeakArea, rightArea, footerArea;
+    juce::Rectangle<int> headerArea, sourceRow, statusArea, loudnessArea, rightArea, footerArea,
+                         compareArea, tonalArea, hintsArea, loopLabelArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MirrorMirrorEditor)
 };
