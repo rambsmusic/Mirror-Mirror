@@ -1,22 +1,39 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <memory>
+#include <vector>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "PremasterLink.h"
+#include "ReferenceTrack.h"
+#include "mm/AudioRing.h"
+#include "mm/DelayEstimator.h"
 #include "mm/LoudnessMeter.h"
+#include "mm/SourceFader.h"
 #include "mm/TruePeakMeter.h"
 
 /**
-    Phase 1: the audio passes through untouched while the plugin measures it.
+    Phase 2: reference tracks, instant A/B switching and loudness matching.
 
-    The audio thread writes its readings into atomics; the editor reads them on a timer.
-    Nothing in processBlock allocates or locks.
+    Main copy (last on the master bus): you hear your track, one of up to 5 reference
+    tracks, or the pre-master, switching without clicks. Whichever is louder is turned
+    down so the comparison is fair. During an offline export the audio passes untouched.
+
+    Pre-master source copy (first on the master bus): passes audio untouched and hands
+    a copy of it to the main copy (see PremasterLink).
+
+    Threads: the audio thread never allocates or locks. Reference tracks are swapped in
+    with hazard pointers; readings go to the UI through atomics.
 */
-class MirrorMirrorProcessor : public juce::AudioProcessor
+class MirrorMirrorProcessor : public juce::AudioProcessor,
+                              private juce::Timer
 {
 public:
     MirrorMirrorProcessor();
+    ~MirrorMirrorProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -39,11 +56,16 @@ public:
     const juce::String getProgramName (int) override { return {}; }
     void changeProgramName (int, const juce::String&) override {}
 
-    void getStateInformation (juce::MemoryBlock&) override {}
-    void setStateInformation (const void*, int) override {}
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
 
     //==============================================================================
-    /** Readings for the UI. LUFS values are mm::LoudnessMeter::silence when there is nothing yet. */
+    static constexpr int maxReferences = 5;
+
+    enum class Source { track = 0, reference = 1, premaster = 2 };
+    enum class Role { main = 0, premasterSource = 1 };
+
+    /** Readings of your track for the meters. LUFS values are mm::LoudnessMeter::silence when there is nothing yet. */
     struct Readings
     {
         float momentaryLufs, shortTermLufs, integratedLufs;
@@ -57,7 +79,103 @@ public:
     /** Asks the audio thread to restart integrated loudness and the true-peak hold. */
     void requestReset() { resetRequested.store (true); }
 
+    //==============================================================================
+    // Everything below: message thread only.
+
+    struct ReferenceInfo
+    {
+        enum class State { empty, loading, ready, failed };
+        State state = State::empty;
+        juce::String name, error;
+        double integratedLufs = -1.0e9;
+        float truePeakDb = -100.0f;
+        double lengthSeconds = 0.0;
+        double position = 0.0;                  // play position, 0..1
+        const std::vector<float>* overview = nullptr;
+    };
+
+    ReferenceInfo getReferenceInfo (int slot) const;
+    int getNumReferences() const;
+
+    /** Puts files into free slots. Returns how many were accepted (the rest did not fit). */
+    int addReferences (const juce::Array<juce::File>&);
+    void removeReference (int slot);
+    void seekReference (int slot, double proportion);
+
+    void selectReference (int slot);
+    int getSelectedReference() const { return selectedRef.load(); }
+
+    void setSource (Source);
+    Source getSource() const { return (Source) source.load(); }
+
+    void setMatchEnabled (bool);
+    bool isMatchEnabled() const { return matchEnabled.load(); }
+
+    void setRole (Role);
+    Role getRole() const { return (Role) role.load(); }
+
+    struct Status
+    {
+        bool premasterLinked = false;     // main copy: a pre-master source is sending audio
+        bool premasterAligned = false;    // chain delay measured
+        int premasterDelaySamples = 0;
+        bool premasterSourceActive = false; // pre-master copy: it has a slot to send into
+        float premasterLufs = -1.0e9f;    // integrated, aligned pre-master
+        float trackMatchDb = 0.0f;        // gain applied to your track for matching
+        float otherMatchDb = 0.0f;        // gain applied to the reference / pre-master
+        bool offline = false;             // DAW is exporting: audio passes untouched
+        double sampleRate = 0.0;
+    };
+
+    Status getStatus() const;
+
 private:
+    //==============================================================================
+    enum FaderSource { fTrack = 0, fPremaster = 1, fRef0 = 2, numFaderSources = fRef0 + maxReferences };
+
+    struct RefSlot
+    {
+        std::atomic<ReferenceTrack*> track { nullptr };   // published track (owned by ownedTracks)
+        std::atomic<ReferenceTrack*> hazard { nullptr };  // the track the audio thread is reading
+        std::atomic<int64_t> position { 0 };
+        std::atomic<int64_t> seekTo { -1 };
+
+        // Message thread only (file is also read under fileLock when saving).
+        juce::File file;
+        std::unique_ptr<ReferenceTrack> owned;
+        bool loading = false;
+        int generation = 0;
+        juce::String error;
+    };
+
+    struct LoadResult
+    {
+        int slot = 0, generation = 0;
+        std::unique_ptr<ReferenceTrack> track;
+        juce::String error;
+    };
+
+    class AlignThread;
+
+    void timerCallback() override;
+    void startLoad (int slot, const juce::File&);
+    void setSlotFile (int slot, const juce::File&);
+    void collectLoadResults();
+    void publish (int slot, std::unique_ptr<ReferenceTrack>);
+    void freeRetiredTracks();
+    void updatePremasterLink();
+    void applyState (const juce::ValueTree&);
+    juce::ValueTree createState() const;
+
+    // Audio thread helpers.
+    void processMain (juce::AudioBuffer<float>&, int numChannels);
+    void renderChunk (juce::AudioBuffer<float>&, int numChannels, int offset, int numSamples, bool playing);
+    const ReferenceTrack* acquire (int slot) noexcept;
+    int resolveTarget() const noexcept;
+    double lufsOf (int faderSource) const noexcept;
+
+    //==============================================================================
+    // Meters for your track.
     mm::LoudnessMeter loudness;
     mm::TruePeakMeter truePeak;
 
@@ -67,6 +185,53 @@ private:
     std::atomic<float> truePeakMax { 0.0f };
     std::atomic<float> truePeakRecent { 0.0f };
     std::atomic<bool> resetRequested { false };
+
+    // Controls (written by the UI, read by the audio thread).
+    std::atomic<int> source { (int) Source::track };
+    std::atomic<int> selectedRef { -1 };
+    std::atomic<bool> matchEnabled { true };
+    std::atomic<int> role { (int) Role::main };
+
+    // References.
+    std::array<RefSlot, maxReferences> refs;
+    std::vector<std::unique_ptr<ReferenceTrack>> retired; // replaced tracks waiting to be freed
+    juce::ThreadPool loader { juce::ThreadPoolOptions{}.withThreadName ("Mirror Mirror loader").withNumberOfThreads (1) };
+    juce::CriticalSection resultsLock;
+    std::vector<LoadResult> loadResults;
+    std::array<const ReferenceTrack*, maxReferences> acquired {}; // audio thread: this block's tracks
+
+    // Pre-master link.
+    std::atomic<PremasterSlot*> sourceSlot { nullptr };  // pre-master copy: where it sends
+    std::atomic<PremasterSlot*> linkedSlot { nullptr };  // main copy: where it listens
+    std::atomic<int> premasterDelay { 0 };
+    std::atomic<bool> premasterAligned { false };
+    std::atomic<bool> linkChangedForAudio { false };     // audio thread: restart pre-master loudness
+    std::atomic<bool> linkChangedForAlign { false };     // AlignThread: forget the old delay
+    mm::AudioRing alignRing;                              // audio thread -> AlignThread (pre, master) mono
+    std::unique_ptr<AlignThread> alignThread;
+    mm::LoudnessMeter premasterLoudness;
+    std::atomic<float> premasterIntegrated { (float) mm::LoudnessMeter::silence };
+    uint64_t lastPremasterWritten = 0;
+    int premasterStaleBlocks = 1000;
+
+    // Mixing.
+    mm::SourceFader<numFaderSources> fader;
+    std::array<mm::SmoothedGain, numFaderSources> matchGains;
+    int lastOther = fRef0;
+    float transportGain = 0.0f, transportStep = 0.001f;
+    juce::AudioBuffer<float> scratchIn, scratchSource, scratchOut, scratchPre;
+    std::vector<float> faderCurve, matchCurve, transportCurve, alignPre, alignPost;
+    int chunkSize = 512;
+    std::atomic<double> currentSampleRate { 0.0 };
+    std::atomic<float> trackMatchDb { 0.0f }, otherMatchDb { 0.0f };
+    std::atomic<bool> offline { false };
+
+    // Reference file paths can be read from the DAW's saving thread.
+    juce::CriticalSection fileLock;
+
+    // State that arrived off the message thread, applied by the timer.
+    juce::CriticalSection pendingStateLock;
+    juce::ValueTree pendingState;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MirrorMirrorProcessor)
 };

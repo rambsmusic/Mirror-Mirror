@@ -24,7 +24,7 @@ juce_add_plugin(MirrorMirror
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Analyzer Fx
     AU_MAIN_TYPE kAudioUnitType_Effect)
@@ -32,7 +32,9 @@ juce_add_plugin(MirrorMirror
 target_sources(MirrorMirror PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/LookAndFeel.cpp)
+    Source/LookAndFeel.cpp
+    Source/ReferenceTrack.cpp
+    Source/PremasterLink.cpp)
 
 target_compile_definitions(MirrorMirror PUBLIC
     JUCE_WEB_BROWSER=0
@@ -43,6 +45,7 @@ target_link_libraries(MirrorMirror
     PRIVATE
         mm_dsp
         juce::juce_audio_utils
+        juce::juce_audio_formats
         juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
