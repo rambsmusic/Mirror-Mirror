@@ -334,7 +334,8 @@ void MirrorMirrorEditor::renameView()
         if (keep && text.isNotEmpty())
             layout.views[(size_t) layout.current].name = text;
         // The editor is calling us: delete it once it is done.
-        juce::MessageManager::callAsync ([safe = SafePointer<MirrorMirrorEditor> (this)]
+        const SafePointer<MirrorMirrorEditor> safe (this);  // a local: MSVC rejects `this` in a nested init-capture
+        juce::MessageManager::callAsync ([safe]
         {
             if (safe != nullptr)
             {
@@ -366,7 +367,9 @@ void MirrorMirrorEditor::addFloating (WindowSpec spec)
 
     auto remove = [this, raw] (bool dock)
     {
-        juce::MessageManager::callAsync ([safe = SafePointer<MirrorMirrorEditor> (this), target = SafePointer<FloatingPanel> (raw), dock]
+        const SafePointer<MirrorMirrorEditor> safe (this);
+        const SafePointer<FloatingPanel> target (raw);
+        juce::MessageManager::callAsync ([safe, target, dock]
         {
             if (safe == nullptr || target == nullptr)
                 return;

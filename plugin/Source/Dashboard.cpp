@@ -298,7 +298,9 @@ void Dashboard::addPanel (const WindowSpec& w)
     // These remove the panel whose button is being clicked, so wait until the click is over.
     auto later = [this] (Panel& panel, std::function<void (Dashboard&, Panel&)> action)
     {
-        juce::MessageManager::callAsync ([self = SafePointer<Dashboard> (this), target = SafePointer<Panel> (&panel), action]
+        const SafePointer<Dashboard> self (this);           // locals: MSVC rejects `this` in a nested init-capture
+        const SafePointer<Panel> target (&panel);
+        juce::MessageManager::callAsync ([self, target, action]
         {
             if (self != nullptr && target != nullptr)
                 action (*self, *target);
