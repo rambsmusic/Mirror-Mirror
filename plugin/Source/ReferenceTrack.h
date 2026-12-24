@@ -28,7 +28,7 @@ struct ReferenceTrack
 
     /** Longest reference accepted, to keep memory reasonable. */
     static constexpr double maxMinutes = 15.0;
-    static constexpr int overviewPoints = 400;
+    static constexpr int overviewPoints = 800;
 
     /** File types offered for drag and drop and in the file browser. */
     static juce::String getWildcard() { return "*.wav;*.wave;*.aif;*.aiff;*.mp3;*.flac"; }

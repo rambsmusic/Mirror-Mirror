@@ -14,7 +14,10 @@ namespace
     constexpr int alignMaxLag = 8192;
 
     constexpr double loopFadeMs = 5.0;        // tiny fade at loop edges so the jump never clicks
-    constexpr size_t maxHistoryBlocks = 6000; // 10 minutes of 100 ms blocks
+    constexpr size_t maxHistoryBlocks = 600;  // one minute of 100 ms blocks
+    constexpr double recentSeconds = 3.0;     // window for the live correlation meter
+    constexpr size_t minTestBlocks = 40;      // shortest useful TEST: 4 s
+    constexpr int scopeRingSize = 1 << 16;    // must hold the biggest DAW block plus one UI frame
 
     float dbToGain (double db) { return (float) std::pow (10.0, db / 20.0); }
 }
@@ -81,6 +84,9 @@ MirrorMirrorProcessor::MirrorMirrorProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
 {
     alignRing.prepare (2, 4 * alignWindow);
+    trackScope.prepare (2, scopeRingSize);
+    premasterScope.prepare (2, scopeRingSize);
+    premasterHintEngine.setComparisonName ("the pre-master");
     alignThread = std::make_unique<AlignThread> (*this);
     alignThread->startThread (juce::Thread::Priority::low);
     startTimerHz (15);
@@ -114,12 +120,12 @@ void MirrorMirrorProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     premasterLoudness.prepare (sampleRate, channels);
     yoursFeatures.prepare (sampleRate);
     premasterFeatures.prepare (sampleRate);
+    listen.prepare (sampleRate);
 
     momentary.store ((float) mm::LoudnessMeter::silence);
     shortTerm.store ((float) mm::LoudnessMeter::silence);
     integrated.store ((float) mm::LoudnessMeter::silence);
     truePeakMax.store (0.0f);
-    truePeakRecent.store (0.0f);
     premasterIntegrated.store ((float) mm::LoudnessMeter::silence);
 
     // Hosts may send bigger blocks than announced; the mixer works in chunks of this size.
@@ -175,16 +181,12 @@ void MirrorMirrorProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     // Your track is always measured as it arrives, before anything is switched.
     const float* const* data = buffer.getArrayOfReadPointers();
     loudness.process (data, channels, numSamples);
-    const float blockPeak = truePeak.process (data, channels, numSamples);
+    truePeak.process (data, channels, numSamples);
 
     momentary.store ((float) loudness.getMomentaryLufs());
     shortTerm.store ((float) loudness.getShortTermLufs());
     integrated.store ((float) loudness.getIntegratedLufs());
     truePeakMax.store (truePeak.getMaxTruePeak());
-
-    // Lock-free "max" so the UI never misses a short peak between two repaints.
-    float previous = truePeakRecent.load();
-    while (blockPeak > previous && ! truePeakRecent.compare_exchange_weak (previous, blockPeak)) {}
 
     if (role.load() == (int) Role::premasterSource)
     {
@@ -291,6 +293,7 @@ void MirrorMirrorProcessor::processMain (juce::AudioBuffer<float>& buffer, int c
         const int made = yoursFeatures.process (data, channels, numSamples, featureScratch.data(), (int) featureScratch.size());
         for (int i = 0; i < made; ++i)
             yoursQueue.push (featureScratch[(size_t) i]);
+        trackScope.write (data, channels, numSamples);
     }
 
     // Which source to hear.
@@ -372,6 +375,7 @@ void MirrorMirrorProcessor::renderChunk (juce::AudioBuffer<float>& buffer, int c
         {
             const float* p[] = { pre[0], pre[1] };
             premasterLoudness.process (p, channels, n);
+            premasterScope.write (p, 2, n);
 
             const int made = premasterFeatures.process (p, channels, n, featureScratch.data(), (int) featureScratch.size());
             for (int i = 0; i < made; ++i)
@@ -478,6 +482,10 @@ void MirrorMirrorProcessor::renderChunk (juce::AudioBuffer<float>& buffer, int c
                 scratchOut.getWritePointer (ch)[i] += src->getSample (ch, i) * faderCurve[(size_t) i];
     }
 
+    // Mono / mid / side and single-band listening work on whatever you hear.
+    listen.process (scratchOut.getWritePointer (0), scratchOut.getWritePointer (1), n,
+                    (mm::ListenMode) listenMode.load(), listenBand.load());
+
     if (channels == 1)
     {
         auto* out = buffer.getWritePointer (0, offset);
@@ -491,13 +499,10 @@ void MirrorMirrorProcessor::renderChunk (juce::AudioBuffer<float>& buffer, int c
     }
 }
 
-MirrorMirrorProcessor::Readings MirrorMirrorProcessor::takeReadings()
+MirrorMirrorProcessor::Readings MirrorMirrorProcessor::getMeters() const
 {
-    return { momentary.load(),
-             shortTerm.load(),
-             integrated.load(),
-             (float) mm::TruePeakMeter::linearToDb (truePeakMax.load()),
-             (float) mm::TruePeakMeter::linearToDb (truePeakRecent.exchange (0.0f)) };
+    return { momentary.load(), shortTerm.load(), integrated.load(),
+             (float) mm::TruePeakMeter::linearToDb (truePeakMax.load()) };
 }
 
 //==============================================================================
@@ -517,7 +522,7 @@ void MirrorMirrorProcessor::timerCallback()
 
     collectLoadResults();
     freeRetiredTracks();
-    updateComparison();
+    updateMeasurements();
     updatePremasterLink();
 
     // A reference made at another sample rate is rebuilt for the new one.
@@ -797,14 +802,16 @@ MirrorMirrorProcessor::Status MirrorMirrorProcessor::getStatus() const
 juce::ValueTree MirrorMirrorProcessor::createState() const
 {
     juce::ValueTree state ("MirrorMirror");
-    state.setProperty ("version", 2, nullptr);
+    state.setProperty ("version", 3, nullptr);
     state.setProperty ("role", role.load(), nullptr);
     state.setProperty ("source", source.load(), nullptr);
     state.setProperty ("selected", selectedRef.load(), nullptr);
     state.setProperty ("match", matchEnabled.load(), nullptr);
-    state.setProperty ("compareWith", (int) compareWith, nullptr);
+    state.setProperty ("roast", roastMode.load(), nullptr);
+    // The listening tools are not saved: a project always opens in normal stereo.
 
     const juce::ScopedLock sl (fileLock);
+    state.setProperty ("layout", layoutXml, nullptr);
 
     for (int i = 0; i < maxReferences; ++i)
     {
@@ -833,7 +840,9 @@ void MirrorMirrorProcessor::applyState (const juce::ValueTree& state)
     setRole ((Role) juce::jlimit (0, 1, (int) state.getProperty ("role", 0)));
     setSource ((Source) juce::jlimit (0, 2, (int) state.getProperty ("source", 0)));
     setMatchEnabled ((bool) state.getProperty ("match", true));
-    setCompareWith ((CompareWith) juce::jlimit (0, 1, (int) state.getProperty ("compareWith", 0)));
+    setRoastMode ((bool) state.getProperty ("roast", false));
+    setLayoutXml (state.getProperty ("layout").toString());
+    ++layoutGeneration;
 
     for (int i = 0; i < maxReferences; ++i)
         removeReference (i);
@@ -975,18 +984,7 @@ bool MirrorMirrorProcessor::setLoopBars (int slot, int bars)
 }
 
 //==============================================================================
-// Comparison (message thread).
-
-void MirrorMirrorProcessor::setCompareWith (CompareWith c)
-{
-    if (c != compareWith)
-    {
-        compareWith = c;
-        hints.reset();
-        comparison.theirs = {};
-        comparison.hints.clear();
-    }
-}
+// Measurements (message thread).
 
 mm::FeatureStats MirrorMirrorProcessor::referenceStats (int slot) const
 {
@@ -1009,60 +1007,186 @@ mm::FeatureStats MirrorMirrorProcessor::referenceStats (int slot) const
     return mm::FeatureStats::compute (t->features.data() + first, last - first);
 }
 
-void MirrorMirrorProcessor::updateComparison()
+void MirrorMirrorProcessor::updateMeasurements()
 {
     if (clearHistoryRequested.exchange (false))
     {
         yoursHistory.clear();
         premasterHistory.clear();
-        hints.reset();
-        comparison = {};
+        referenceHintEngine.reset();
+        premasterHintEngine.reset();
+        referenceHints.clear();
+        premasterHints.clear();
+        live = {};
+        recentLive = {};
     }
 
-    auto drain = [] (auto& queue, std::vector<mm::FeatureBlock>& history)
+    const double silence = std::pow (10.0, (-70.0 + 0.691) / 10.0); // BS.1770 absolute gate
+    ++testSilentTicks;
+
+    auto drain = [&] (auto& queue, std::vector<mm::FeatureBlock>& history, std::vector<mm::FeatureBlock>& test, bool isTrack)
     {
         mm::FeatureBlock b;
         while (queue.pop (b))
+        {
             history.push_back (b);
+            const bool audible = b.loudnessEnergy > silence;
+            if (isTrack && audible)
+                testSilentTicks = 0;
+            if (testState == TestState::listening && audible)
+                test.push_back (b);
+        }
         if (history.size() > maxHistoryBlocks)
             history.erase (history.begin(), history.begin() + (std::ptrdiff_t) (history.size() - maxHistoryBlocks));
     };
-    drain (yoursQueue, yoursHistory);
-    drain (premasterQueue, premasterHistory);
+    drain (yoursQueue, yoursHistory, testTrack, true);
+    drain (premasterQueue, premasterHistory, testPremaster, false);
+
+    if (testState == TestState::listening && testTrack.size() >= testTargetBlocks)
+        finishTest();
 
     // Recompute about 5 times per second (the timer runs at 15 Hz).
-    if (++comparisonTick % 3 != 0)
+    if (++measureTick % 3 != 0)
         return;
 
-    auto recent = [] (const std::vector<mm::FeatureBlock>& h)
+    auto last = [] (const std::vector<mm::FeatureBlock>& h, double seconds)
     {
-        const size_t n = juce::jmin (h.size(), (size_t) (liveWindowSeconds * 10.0));
+        const size_t n = juce::jmin (h.size(), (size_t) (seconds * 10.0));
         return mm::FeatureStats::compute (h.data() + (h.size() - n), n);
     };
-
-    // When the DAW stops, keep showing the last real reading instead of blanks.
-    if (auto y = recent (yoursHistory); y.valid)
-        comparison.yours = y;
-
-    if (compareWith == CompareWith::premaster)
+    auto update = [&] (Subject s, const std::vector<mm::FeatureBlock>& h)
     {
-        if (linkedSlot.load() == nullptr)
-            comparison.theirs = {};
-        else if (auto p = recent (premasterHistory); p.valid)
-            comparison.theirs = p;
-        comparison.theirsName = "Pre-master";
-        hints.setComparisonName ("the pre-master");
-    }
+        // When the DAW stops, keep showing the last real reading instead of blanks.
+        if (auto a = last (h, liveWindowSeconds); a.valid)
+            live[(size_t) s] = a;
+        if (auto a = last (h, recentSeconds); a.valid)
+            recentLive[(size_t) s] = a;
+    };
+
+    update (Subject::track, yoursHistory);
+
+    if (linkedSlot.load() != nullptr)
+        update (Subject::premaster, premasterHistory);
     else
+        live[(size_t) Subject::premaster] = recentLive[(size_t) Subject::premaster] = {};
+
+    live[(size_t) Subject::reference] = recentLive[(size_t) Subject::reference] = referenceStats (selectedRef.load());
+
+    auto hint = [this] (mm::HintEngine& engine, Subject against)
+    {
+        const auto& theirs = live[(size_t) against];
+        if (! theirs.valid)
+            engine.reset();
+        engine.update (mm::HintEngine::Differences::between (live[(size_t) Subject::track], theirs), 0.2);
+        return engine.getHints (3);
+    };
+    referenceHints = hint (referenceHintEngine, Subject::reference);
+    premasterHints = hint (premasterHintEngine, Subject::premaster);
+}
+
+bool MirrorMirrorProcessor::readScope (Subject subject, float* left, float* right, int numSamples, int64_t& stamp) const
+{
+    if (subject == Subject::reference)
     {
         const int sel = selectedRef.load();
-        comparison.theirs = referenceStats (sel);
-        comparison.theirsName = sel >= 0 ? "Reference " + juce::String (sel + 1) : juce::String ("Reference");
-        hints.setComparisonName ("the reference");
+        const auto* t = sel >= 0 && sel < maxReferences ? refs[(size_t) sel].owned.get() : nullptr;
+        if (t == nullptr)
+            return false;
+
+        // Tracks never change once loaded, so the UI can read them directly.
+        const int64_t end = juce::jmin (refs[(size_t) sel].position.load(), t->getLength());
+        if (end == stamp || end < numSamples)
+            return false;
+
+        stamp = end;
+        juce::FloatVectorOperations::copy (left, t->audio.getReadPointer (0, (int) end - numSamples), numSamples);
+        juce::FloatVectorOperations::copy (right, t->audio.getReadPointer (1, (int) end - numSamples), numSamples);
+        return true;
     }
 
-    hints.update (mm::HintEngine::Differences::between (comparison.yours, comparison.theirs), 0.2);
-    comparison.hints = hints.getHints (3);
+    const auto& ring = subject == Subject::premaster ? premasterScope : trackScope;
+    const auto written = ring.getWritten();
+    if ((int64_t) written == stamp || written < (uint64_t) numSamples)
+        return false;
+
+    stamp = (int64_t) written;
+    float* dest[] = { left, right };
+    return ring.read (dest, 2, written - (uint64_t) numSamples, numSamples);
+}
+
+//==============================================================================
+// TEST.
+
+MirrorMirrorProcessor::TestStatus MirrorMirrorProcessor::getTestStatus() const
+{
+    TestStatus s;
+    s.state = testState;
+    s.seconds = 0.1 * (double) testTrack.size();
+    s.targetSeconds = 0.1 * (double) testTargetBlocks;
+    s.hearing = testSilentTicks < 15; // about a second
+    s.id = testId;
+    return s;
+}
+
+void MirrorMirrorProcessor::startTest()
+{
+    testTrack.clear();
+    testPremaster.clear();
+    testTargetBlocks = 300;
+
+    const int sel = selectedRef.load();
+    if (const auto loop = getLoop (sel); loop.active)
+    {
+        const double seconds = (loop.end - loop.start) * getReferenceInfo (sel).lengthSeconds;
+        testTargetBlocks = (size_t) juce::jlimit (80.0, 300.0, std::ceil (seconds * 10.0));
+    }
+
+    testState = TestState::listening;
+}
+
+void MirrorMirrorProcessor::stopTest()
+{
+    if (testState != TestState::listening)
+        return;
+
+    if (testTrack.size() >= minTestBlocks)
+        finishTest();
+    else
+        testState = TestState::idle;
+}
+
+void MirrorMirrorProcessor::clearTest()
+{
+    testState = TestState::idle;
+    testStats = {};
+}
+
+void MirrorMirrorProcessor::finishTest()
+{
+    testStats[(size_t) Subject::track] = mm::FeatureStats::compute (testTrack.data(), testTrack.size());
+    testStats[(size_t) Subject::premaster] = mm::FeatureStats::compute (testPremaster.data(), testPremaster.size());
+    testStats[(size_t) Subject::reference] = referenceStats (selectedRef.load());
+    testState = TestState::done;
+    ++testId;
+}
+
+std::vector<mm::Finding> MirrorMirrorProcessor::getFindings (Subject against, bool roast) const
+{
+    return mm::makeFindings (testStats[(size_t) Subject::track], testStats[(size_t) against],
+                             against == Subject::premaster ? mm::FindingsTarget::premaster : mm::FindingsTarget::reference,
+                             roast, (uint32_t) testId);
+}
+
+void MirrorMirrorProcessor::setLayoutXml (const juce::String& xml)
+{
+    const juce::ScopedLock sl (fileLock);
+    layoutXml = xml;
+}
+
+juce::String MirrorMirrorProcessor::getLayoutXml() const
+{
+    const juce::ScopedLock sl (fileLock);
+    return layoutXml;
 }
 
 //==============================================================================

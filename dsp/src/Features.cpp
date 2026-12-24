@@ -11,13 +11,27 @@ namespace mm
 namespace
 {
     constexpr double pi = 3.14159265358979323846;
-    constexpr double butterworthQ = 0.7071067811865476;
+
+    // Q of each section of an 8th-order Butterworth filter.
+    constexpr double sectionQ[] = { 0.5097955791041592, 0.6013448869350453, 0.8999762231364156, 2.5629154477415055 };
+
+    double correlationOf (double ll, double rr, double lr) noexcept
+    {
+        const double scale = std::sqrt (ll * rr);
+        return scale > 1.0e-15 ? std::max (-1.0, std::min (1.0, lr / scale)) : 0.0;
+    }
 }
 
 const char* bandName (int band) noexcept
 {
     static const char* names[] = { "Sub", "Bass", "Low-mid", "Mid", "High-mid", "Air" };
     return band >= 0 && band < numBands ? names[band] : "";
+}
+
+const char* bandRangeText (int band) noexcept
+{
+    static const char* ranges[] = { "20-60 Hz", "60-200 Hz", "200-600 Hz", "0.6-2.5 kHz", "2.5-8 kHz", "8-20 kHz" };
+    return band >= 0 && band < numBands ? ranges[band] : "";
 }
 
 //==============================================================================
@@ -50,6 +64,8 @@ FeatureStats FeatureStats::compute (const FeatureBlock* blocks, size_t count)
     size_t gated = 0;
     std::array<double, numBands> bandSum {};
     double midSum = 0.0, sideSum = 0.0;
+    std::array<double, numBands> bandLL {}, bandRR {}, bandLR {};
+    double sumLL = 0.0, sumRR = 0.0, sumLR = 0.0;
 
     for (size_t w = 0; w < numWindows; ++w)
     {
@@ -61,8 +77,16 @@ FeatureStats FeatureStats::compute (const FeatureBlock* blocks, size_t count)
 
         for (size_t k = w; k < w + 4; ++k)
         {
-            for (int b = 0; b < numBands; ++b)
-                bandSum[(size_t) b] += blocks[k].bands[(size_t) b];
+            for (size_t b = 0; b < (size_t) numBands; ++b)
+            {
+                bandSum[b] += blocks[k].bands[b];
+                bandLL[b] += blocks[k].bandLeft[b];
+                bandRR[b] += blocks[k].bandRight[b];
+                bandLR[b] += blocks[k].bandCross[b];
+            }
+            sumLL += blocks[k].leftEnergy;
+            sumRR += blocks[k].rightEnergy;
+            sumLR += blocks[k].crossEnergy;
             midSum += blocks[k].midEnergy;
             sideSum += blocks[k].sideEnergy;
         }
@@ -79,8 +103,15 @@ FeatureStats FeatureStats::compute (const FeatureBlock* blocks, size_t count)
         total += e;
 
     for (int b = 0; b < numBands; ++b)
-        stats.tonalDb[(size_t) b] = total > 0.0 && bandSum[(size_t) b] > 0.0
-                                        ? 10.0 * std::log10 (bandSum[(size_t) b] / total) : -100.0;
+    {
+        const double e = bandSum[(size_t) b];
+        stats.tonalDb[(size_t) b] = total > 0.0 && e > 0.0 ? 10.0 * std::log10 (e / total) : -100.0;
+        stats.bandDb[(size_t) b] = e > 0.0 ? std::max (-100.0, 10.0 * std::log10 (e / (4.0 * (double) gated))) : -100.0;
+    }
+
+    stats.correlation = correlationOf (sumLL, sumRR, sumLR);
+    for (size_t b = 0; b < (size_t) numBands; ++b)
+        stats.bandCorrelation[b] = correlationOf (bandLL[b], bandRR[b], bandLR[b]);
 
     stats.widthPercent = midSum + sideSum > 0.0 ? 100.0 * sideSum / (midSum + sideSum) : 0.0;
 
@@ -93,33 +124,24 @@ FeatureStats FeatureStats::compute (const FeatureBlock* blocks, size_t count)
     return stats;
 }
 
+std::array<double, numBands> tonalDifference (const FeatureStats& yours, const FeatureStats& theirs) noexcept
+{
+    static_assert (numBands % 2 == 0, "the median below averages the two middle values");
+
+    std::array<double, numBands> diff {};
+    for (size_t b = 0; b < diff.size(); ++b)
+        diff[b] = yours.bandDb[b] - theirs.bandDb[b];
+
+    auto sorted = diff;
+    std::sort (sorted.begin(), sorted.end());
+    const double offset = 0.5 * (sorted[numBands / 2 - 1] + sorted[numBands / 2]);
+
+    for (auto& d : diff)
+        d -= offset;
+    return diff;
+}
+
 //==============================================================================
-FeatureExtractor::Biquad FeatureExtractor::lowPass (double sampleRate, double freq)
-{
-    Biquad f;
-    const double k = std::tan (pi * std::min (freq, 0.45 * sampleRate) / sampleRate);
-    const double norm = 1.0 / (1.0 + k / butterworthQ + k * k);
-    f.b0 = k * k * norm;
-    f.b1 = 2.0 * f.b0;
-    f.b2 = f.b0;
-    f.a1 = 2.0 * (k * k - 1.0) * norm;
-    f.a2 = (1.0 - k / butterworthQ + k * k) * norm;
-    return f;
-}
-
-FeatureExtractor::Biquad FeatureExtractor::highPass (double sampleRate, double freq)
-{
-    Biquad f;
-    const double k = std::tan (pi * std::min (freq, 0.45 * sampleRate) / sampleRate);
-    const double norm = 1.0 / (1.0 + k / butterworthQ + k * k);
-    f.b0 = norm;
-    f.b1 = -2.0 * norm;
-    f.b2 = norm;
-    f.a1 = 2.0 * (k * k - 1.0) * norm;
-    f.a2 = (1.0 - k / butterworthQ + k * k) * norm;
-    return f;
-}
-
 void FeatureExtractor::prepare (double sampleRate)
 {
     // K-weighting, same analog prototypes as LoudnessMeter (BS.1770).
@@ -147,16 +169,29 @@ void FeatureExtractor::prepare (double sampleRate)
     for (auto& ch : kFilters)
         ch = { shelf, rlb };
 
-    // Each band: 4th-order high-pass at its low edge and 4th-order low-pass at its high edge.
     // The lowest band keeps everything below 60 Hz and the top band everything above 8 kHz,
     // so the six bands together cover the whole spectrum.
     for (int b = 0; b < numBands; ++b)
     {
-        auto& f = bandFilters[(size_t) b];
         hasHighPass[(size_t) b] = b > 0;
         hasLowPass[(size_t) b] = b < numBands - 1;
-        f[0] = f[1] = highPass (sampleRate, bandEdges[(size_t) b]);
-        f[2] = f[3] = lowPass (sampleRate, bandEdges[(size_t) b + 1]);
+
+        for (int edge = 0; edge < 2; ++edge)
+        {
+            const double freq = std::min (bandEdges[(size_t) (b + edge)], 0.45 * sampleRate);
+            const double k = std::tan (pi * freq / sampleRate);
+
+            for (int i = 0; i < sectionsPerEdge; ++i)
+            {
+                auto& f = bandFilters[(size_t) b][(size_t) (edge * sectionsPerEdge + i)];
+                const double norm = 1.0 / (1.0 + k / sectionQ[i] + k * k);
+                f.b0 = edge == 0 ? norm : k * k * norm;
+                f.b1 = edge == 0 ? -2.0 * norm : 2.0 * k * k * norm;
+                f.b2 = f.b0;
+                f.a1 = 2.0 * (k * k - 1.0) * norm;
+                f.a2 = (1.0 - k / sectionQ[i] + k * k) * norm;
+            }
+        }
     }
 
     truePeak.prepare (sampleRate, 2);
@@ -212,13 +247,24 @@ int FeatureExtractor::process (const float* const* channels, int numChannels, in
             current.midEnergy += m * m;
             current.sideEnergy += s * s;
 
-            for (int b = 0; b < numBands; ++b)
+            current.leftEnergy += l * l;
+            current.rightEnergy += r * r;
+            current.crossEnergy += l * r;
+
+            for (size_t b = 0; b < (size_t) numBands; ++b)
             {
-                auto& f = bandFilters[(size_t) b];
-                double y = m;
-                if (hasHighPass[(size_t) b]) y = f[1].run (f[0].run (y));
-                if (hasLowPass[(size_t) b])  y = f[3].run (f[2].run (y));
-                current.bands[(size_t) b] += y * y;
+                auto& f = bandFilters[b];
+                double y[2] = { l, r };
+                if (hasHighPass[b])
+                    for (size_t k = 0; k < sectionsPerEdge; ++k)
+                        f[k].run (y);
+                if (hasLowPass[b])
+                    for (size_t k = sectionsPerEdge; k < 2 * sectionsPerEdge; ++k)
+                        f[k].run (y);
+
+                current.bandLeft[b] += y[0] * y[0];
+                current.bandRight[b] += y[1] * y[1];
+                current.bandCross[b] += y[0] * y[1];
             }
         }
 
@@ -231,8 +277,16 @@ int FeatureExtractor::process (const float* const* channels, int numChannels, in
             current.loudnessEnergy *= scale;
             current.midEnergy *= scale;
             current.sideEnergy *= scale;
-            for (auto& e : current.bands)
-                e *= scale;
+            current.leftEnergy *= scale;
+            current.rightEnergy *= scale;
+            current.crossEnergy *= scale;
+            for (size_t b = 0; b < (size_t) numBands; ++b)
+            {
+                current.bandLeft[b] *= scale;
+                current.bandRight[b] *= scale;
+                current.bandCross[b] *= scale;
+                current.bands[b] = 0.5 * (current.bandLeft[b] + current.bandRight[b]);
+            }
 
             if (produced < maxOut)
                 out[produced] = current;

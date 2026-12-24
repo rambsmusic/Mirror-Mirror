@@ -6,7 +6,9 @@ add_library(mm_dsp STATIC
     src/DelayEstimator.cpp
     src/Resampler.cpp
     src/Features.cpp
-    src/Hints.cpp)
+    src/Hints.cpp
+    src/Listen.cpp
+    src/Findings.cpp)
 
 target_include_directories(mm_dsp PUBLIC include)
 target_compile_features(mm_dsp PUBLIC cxx_std_17)

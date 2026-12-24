@@ -88,3 +88,16 @@ TEST_CASE ("Hints name what you compare against", "[hints]")
     REQUIRE (e.getHints().size() == 1);
     CHECK (e.getHints()[0].text == "Louder than the pre-master (4.0 LU)");
 }
+
+TEST_CASE ("Extra bass gives a bass hint, not hints about the bands that did not change", "[hints]")
+{
+    mm::FeatureStats ref, you;
+    ref.valid = you.valid = true;
+    ref.bandDb = { -13.0, -17.0, -29.0, -29.0, -31.0, -35.0 };
+    you.bandDb = { -9.0, -13.0, -29.0, -29.0, -31.0, -35.0 };
+
+    mm::HintEngine e;
+    run (e, mm::HintEngine::Differences::between (you, ref), 3.0);
+    REQUIRE (e.getHints().size() == 1);
+    CHECK (e.getHints()[0].text.find ("More low end") == 0);
+}

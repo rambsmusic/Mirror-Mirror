@@ -26,8 +26,7 @@ HintEngine::Differences HintEngine::Differences::between (const FeatureStats& yo
     if (! d.valid)
         return d;
 
-    for (int b = 0; b < numBands; ++b)
-        d.tonalDb[(size_t) b] = yours.tonalDb[(size_t) b] - theirs.tonalDb[(size_t) b];
+    d.tonalDb = tonalDifference (yours, theirs);
 
     d.plrDb = yours.plrDb - theirs.plrDb;
     d.widthPercent = yours.widthPercent - theirs.widthPercent;

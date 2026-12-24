@@ -12,7 +12,7 @@ MirrorLookAndFeel::MirrorLookAndFeel()
     setColour (juce::ComboBox::textColourId, mmcolours::accentSoft);
     setColour (juce::ComboBox::arrowColourId, mmcolours::accentSoft);
     setColour (juce::ComboBox::focusedOutlineColourId, mmcolours::accent);
-    setColour (juce::PopupMenu::backgroundColourId, mmcolours::panel);
+    setColour (juce::PopupMenu::backgroundColourId, mmcolours::track);
     setColour (juce::PopupMenu::textColourId, mmcolours::text);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, mmcolours::accent.withAlpha (0.4f));
     setColour (juce::PopupMenu::highlightedTextColourId, mmcolours::text);
@@ -25,7 +25,7 @@ void MirrorLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
                                               bool isHighlighted, bool isDown)
 {
     auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
-    const float radius = bounds.getHeight() * 0.5f;
+    const float radius = 8.0f;
 
     auto fill = button.getToggleState() ? mmcolours::accent.withAlpha (0.35f) : mmcolours::panel;
     if (isHighlighted) fill = fill.brighter (0.12f);

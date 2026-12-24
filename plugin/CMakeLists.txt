@@ -33,6 +33,9 @@ target_sources(MirrorMirror PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/LookAndFeel.cpp
+    Source/Controls.cpp
+    Source/PanelContents.cpp
+    Source/Dashboard.cpp
     Source/ReferenceTrack.cpp
     Source/PremasterLink.cpp)
 
