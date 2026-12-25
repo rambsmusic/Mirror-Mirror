@@ -11,8 +11,10 @@ namespace mmcolours
     const juce::Colour track       { 0xff221c2e };
     const juce::Colour accent      { 0xff8b5cf6 };
     const juce::Colour accentSoft  { 0xffc4b5fd };
+    const juce::Colour accentDeep  { 0xff6d43d8 };
+    const juce::Colour outline     { 0xff3a3150 };
     const juce::Colour text        { 0xffece8f5 };
-    const juce::Colour muted       { 0xff8a8399 };
+    const juce::Colour muted       { 0xffa29ab3 };
     const juce::Colour good        { 0xff34d399 };
     const juce::Colour warn        { 0xfff59e0b };
 }

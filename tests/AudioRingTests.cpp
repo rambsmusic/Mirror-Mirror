@@ -68,3 +68,22 @@ TEST_CASE ("Mono input fills every ring channel", "[ring]")
     REQUIRE (ring.read (out, 2, 0, 8));
     CHECK (b[7] == 0.5f);
 }
+
+#include "mm/SpscQueue.h"
+
+TEST_CASE ("Queue keeps order and refuses to overflow", "[ring]")
+{
+    mm::SpscQueue<int, 4> q;
+    for (int i = 0; i < 4; ++i)
+        REQUIRE (q.push (i));
+    CHECK_FALSE (q.push (99));
+
+    int v = -1;
+    for (int i = 0; i < 4; ++i)
+    {
+        REQUIRE (q.pop (v));
+        CHECK (v == i);
+    }
+    CHECK_FALSE (q.pop (v));
+    CHECK (q.push (5));
+}

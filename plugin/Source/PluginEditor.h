@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "Controls.h"
+#include "Dashboard.h"
 #include "LookAndFeel.h"
 #include "PluginProcessor.h"
 
@@ -21,31 +23,30 @@ private:
     bool available = true;
 };
 
-/** The five reference slots: name, loudness, waveform with play position, remove. */
-class ReferenceList : public juce::Component
+/** Waveform of the selected reference: click to jump, drag to mark a loop. */
+class ReferenceWave : public juce::Component,
+                      public juce::SettableTooltipClient
 {
 public:
-    explicit ReferenceList (MirrorMirrorProcessor&);
+    explicit ReferenceWave (MirrorMirrorProcessor&);
 
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override;
-
-    void setDropHighlight (bool);
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
-    juce::Rectangle<int> rowBounds (int slot) const;
-    juce::Rectangle<int> waveBounds (int slot) const;
-    juce::Rectangle<int> removeBounds (int slot) const;
-    void paintRow (juce::Graphics&, int slot);
+    double proportionAt (int x) const;
 
     MirrorMirrorProcessor& processor;
-    int hoverRow = -1, draggingRow = -1;
-    bool dropHighlight = false;
+    double dragStart = 0.0;     // proportion where the drag began
+    bool dragMoved = false;     // a drag selects a loop; a click jumps
 };
 
+/**
+    The plugin window. On top the controls you always need (A/B, reference, listening tools),
+    below them the dashboard: views with windows you choose, duplicate, move and detach.
+*/
 class MirrorMirrorEditor : public juce::AudioProcessorEditor,
                            public juce::FileDragAndDropTarget,
                            private juce::Timer
@@ -55,6 +56,7 @@ public:
     ~MirrorMirrorEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
@@ -68,46 +70,64 @@ private:
     void addFiles (const juce::Array<juce::File>&);
     void browseForReferences();
     void choose (MirrorMirrorProcessor::Source);
+    void setRole (MirrorMirrorProcessor::Role);
+    void applyLoop (int kind);
     void updateControls();
     void showMessage (const juce::String&);
 
-    void drawHeader (juce::Graphics&, juce::Rectangle<int>);
-    void drawLoudnessPanel (juce::Graphics&, juce::Rectangle<int>);
-    void drawTruePeakPanel (juce::Graphics&, juce::Rectangle<int>);
-    void drawStatusLine (juce::Graphics&, juce::Rectangle<int>);
+    void showReferenceMenu();
+    void showLoopMenu();
+    void showBandMenu();
+    void showSetupMenu();
+    void showAddWindowMenu();
+    void showViewMenu();
+    void showMenu (juce::PopupMenu&, juce::Component& target, std::function<void (int)>);
+
+    void loadLayout();
+    void saveLayout();
+    void updateTabs();
+    void selectView (int);
+    void addView();
+    void renameView();
+    void addFloating (WindowSpec);
+
     void drawSourceCopyPanel (juce::Graphics&, juce::Rectangle<int>);
-    void drawTile (juce::Graphics&, juce::Rectangle<int>, const juce::String& label,
-                   const juce::String& value, const juce::String& unit, juce::Colour valueColour);
 
     bool isSourceCopy() const { return processor.getRole() == MirrorMirrorProcessor::Role::premasterSource; }
 
     MirrorMirrorProcessor& processor;
     MirrorLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltips { this, 600 };
 
+    SegmentedControl viewTabs;
+    juce::TextButton addViewButton { "+" };
+    DropButton viewMenuButton { "View" }, setupButton { "Setup" };
     SourceButton trackButton { "YOUR TRACK", "1" };
     SourceButton referenceButton { "REFERENCE", "2" };
     SourceButton premasterButton { "PRE-MASTER", "3" };
-    ReferenceList referenceList { processor };
-    juce::TextButton addButton { "+ ADD" };
-    juce::TextButton matchButton { "LOUDNESS MATCH" };
-    juce::TextButton resetButton { "RESET" };
-    juce::TextButton endOfChainButton { "END OF CHAIN" };
-    juce::TextButton startOfChainButton { "START OF CHAIN" };
-    juce::Rectangle<int> roleLabelArea;
-    void setRole (MirrorMirrorProcessor::Role);
+    SegmentedControl referenceTabs, listenTabs;
+    DropButton referenceMenuButton { "Add a reference" }, loopButton { "Loop" }, bandButton { "Band: All" };
+    ReferenceWave wave { processor };
+    juce::TextButton addWindowButton { "+ Add window" };
+    Dashboard dashboard { processor, lookAndFeel };
+    std::vector<std::unique_ptr<FloatingPanel>> floating;
+    std::unique_ptr<juce::TextEditor> nameEditor;       // while renaming a view
     std::unique_ptr<juce::FileChooser> chooser;
 
-    MirrorMirrorProcessor::Readings shown {};   // numbers on screen (refreshed ~10x per second)
-    MirrorMirrorProcessor::Readings latest {};  // newest readings (bars, refreshed every frame)
+    DashboardLayout layout;
+    int layoutGeneration = -1;
+    bool layoutReady = false;   // false while the window is being built
+
+    MirrorMirrorProcessor::Readings shown {};
     MirrorMirrorProcessor::Status status {};
-    float peakBarDb = -100.0f;                  // true-peak bar with a gentle fall-off
     int tick = 0;
+    bool dropHighlight = false;
 
     MirrorMirrorProcessor::Source quickOther = MirrorMirrorProcessor::Source::reference; // for the A key
-    juce::String message;                       // short notice (e.g. "all 5 slots are full")
+    juce::String message;                       // short notice (e.g. "all 3 slots are full")
     int messageTicks = 0;
 
-    juce::Rectangle<int> headerArea, sourceRow, statusArea, loudnessArea, truePeakArea, rightArea, footerArea;
+    juce::Rectangle<int> logoArea, listenLabelArea, messageArea, contentArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MirrorMirrorEditor)
 };

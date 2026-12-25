@@ -5,6 +5,8 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "mm/Features.h"
+
 /**
     A reference song decoded into memory at the session's sample rate.
 
@@ -19,12 +21,14 @@ struct ReferenceTrack
     double integratedLufs = -1.0e9;
     float truePeakDb = -100.0f;
     std::vector<float> overview;         // peak per column (0..1), for the waveform strip
+    std::vector<mm::FeatureBlock> features; // one per 100 ms, for comparing any region
+    int featureBlockLength = 4800;       // samples per feature block
 
     int64_t getLength() const noexcept { return audio.getNumSamples(); }
 
     /** Longest reference accepted, to keep memory reasonable. */
     static constexpr double maxMinutes = 15.0;
-    static constexpr int overviewPoints = 400;
+    static constexpr int overviewPoints = 800;
 
     /** File types offered for drag and drop and in the file browser. */
     static juce::String getWildcard() { return "*.wav;*.wave;*.aif;*.aiff;*.mp3;*.flac"; }

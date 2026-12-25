@@ -3,20 +3,30 @@
 A free audio plugin that compares your track to a reference track and tells you in plain
 English what is different, live while the track plays. By RBS Mastering.
 
-**Status: phase 2 (reference + A/B).**
+**Status: phase 4 (dashboard, stereo tools, TEST and Roast).**
 
-- Live loudness (momentary, short-term, integrated LUFS) and true peak (dBTP) of your track,
-  measured per ITU-R BS.1770-4 / EBU R128.
-- Up to 5 reference tracks (WAV, AIFF, MP3, FLAC): drag them onto the plugin or click **+ ADD**.
-  Each is converted to the session's sample rate and measured once (integrated LUFS, true peak).
-  The selected reference plays along while the DAW plays; click its waveform to jump.
 - Three big buttons (keys **1 2 3**, **A** = quick A/B) switch between your track, the reference
-  and the pre-master with a 30 ms crossfade, so switching never clicks.
-- **Loudness match** (on by default): whichever is louder is turned down to the other's level,
-  so you compare sound, not volume. During an offline export the audio always passes untouched.
-- **Pre-master:** put a second Mirror Mirror *first* on the master bus and set it to
-  START OF CHAIN (button at the bottom). The copy at the end of the chain then plays the pre-master, lined up
-  automatically with the master (the chain's latency is measured, up to about 170 ms at 48 kHz).
+  and the pre-master with a 30 ms crossfade, so switching never clicks. **Loudness match** turns the
+  louder one down, so you compare sound, not volume.
+- Up to 3 reference tracks (WAV, AIFF, MP3, FLAC): drag them onto the plugin. Click the waveform to
+  jump, drag to mark a loop, or pick 10 s, 30 s, 8 or 16 bars. References play while the DAW plays.
+- **Listen:** STEREO, MONO, MID or SIDE, and one frequency band alone, on your track, the reference
+  or the pre-master. MONO and MID are the same signal, (L+R)/2 on both sides; SIDE is (L-R)/2.
+  These tools never touch the measurements or an offline export, and a project always opens in stereo.
+- **Dashboard:** views (tabs) made of windows. Each window has a menu for what it shows and whose audio.
+  Drag its title to move it (drop it on another window to swap), drag the corner to resize, or use
+  the icons to duplicate, detach (also to a second screen) and close. Saved with the DAW project.
+  - *Tonal balance:* six bands, up = more than the reference, down = less. Green = close, orange = far.
+  - *Levels:* loudness, true peak, dynamics (PLR) and width, plus live LUFS (BS.1770-4 / EBU R128).
+  - *Correlation:* overall and per band, so you see which range is out of phase.
+  - *Panorama:* where the sound sits; outside the L and R lines is out of phase.
+  - *Notes:* live hints, and **TEST**: listens for up to 30 s (or one pass of the reference's loop) and
+    lists up to 5 differences with what to try. **ROAST MODE** keeps the numbers and the advice, minus the mercy.
+- Windows compare with the reference (its loop, or the whole song) or with the pre-master (before/after).
+  Your side uses your last 8 seconds, so loop a section in the DAW to compare like with like.
+- **Pre-master:** put a second Mirror Mirror *first* on the master bus and choose
+  Setup > Start of chain. The copy at the end then plays the pre-master, lined up automatically
+  (the chain's latency is measured, up to about 170 ms at 48 kHz).
 
 ## Download a test build
 
@@ -33,7 +43,7 @@ Install:
   `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"Mirror Mirror.vst3" ~/Library/Audio/Plug-Ins/Components/"Mirror Mirror.component"`
 
 Then rescan plugins in your DAW. Insert Mirror Mirror as the last plugin on the master bus
-(and, for pre-master comparison, a second copy as the first plugin, set to START OF CHAIN).
+(and, for pre-master comparison, a second copy as the first plugin, set to Setup > Start of chain).
 
 ## Build from source
 
@@ -50,7 +60,7 @@ Only the DSP tests (fast, no JUCE): add `-DMM_BUILD_PLUGIN=OFF`.
 
 ## Layout
 
-- `dsp/` plain C++ audio code (loudness, true peak, crossfading, loudness match, resampling,
+- `dsp/` plain C++ audio code (loudness, true peak, bands, correlation, listening tools, notes, resampling,
   chain-delay detection, lock-free ring). No JUCE, real-time safe where it runs on the audio thread.
 - `tests/` unit tests that feed known signals (EBU Tech 3341 cases, BS.1770 reference values).
 - `plugin/` the JUCE plugin: processor (audio thread), editor (UI), reference loading and

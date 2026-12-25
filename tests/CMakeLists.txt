@@ -13,7 +13,11 @@ add_executable(mm_dsp_tests
     SourceFaderTests.cpp
     LoudnessMatchTests.cpp
     DelayEstimatorTests.cpp
-    ResamplerTests.cpp)
+    ResamplerTests.cpp
+    FeaturesTests.cpp
+    HintsTests.cpp
+    ListenTests.cpp
+    FindingsTests.cpp)
 
 target_link_libraries(mm_dsp_tests PRIVATE mm_dsp Catch2::Catch2WithMain)
 

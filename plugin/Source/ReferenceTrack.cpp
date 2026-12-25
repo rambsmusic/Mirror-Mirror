@@ -1,5 +1,6 @@
 #include "ReferenceTrack.h"
 
+#include "mm/Features.h"
 #include "mm/LoudnessMeter.h"
 #include "mm/Resampler.h"
 #include "mm/TruePeakMeter.h"
@@ -86,6 +87,20 @@ std::unique_ptr<ReferenceTrack> ReferenceTrack::load (const juce::File& file, do
         }
 
         track->integratedLufs = loudness.getIntegratedLufs();
+
+        // 100 ms measurement blocks over the whole song (tonal balance, width, peaks).
+        mm::FeatureExtractor fx;
+        fx.prepare (sampleRate);
+        track->featureBlockLength = juce::jmax (1, (int) std::lround (sampleRate * 0.1));
+        track->features.reserve ((size_t) (outLength / track->featureBlockLength + 2));
+        mm::FeatureBlock out[4];
+        for (int pos = 0; pos < outLength; pos += block)
+        {
+            const int n = juce::jmin (block, outLength - pos);
+            const float* ptrs[] = { channels[0] + pos, channels[1] + pos };
+            const int made = fx.process (ptrs, measureChannels, n, out, 4);
+            track->features.insert (track->features.end(), out, out + made);
+        }
         track->truePeakDb = (float) mm::TruePeakMeter::linearToDb (truePeak.getMaxTruePeak());
     }
 
